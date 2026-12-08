@@ -13,9 +13,15 @@
 ### Mission
 
 The Creator OS does **not** include an in-browser NLE. All timeline editing happens in
-**CapCut** (Rahm's preferred editor). The Final Cut contract defines the **download →
-CapCut edit → re-upload** loop that closes the gap between asset generation and social
-delivery.
+**CapCut Pro** (Rahm's preferred editor). The Final Cut contract preserves the proven
+**download → CapCut edit → re-upload** loop as the recovery/manual path and, beginning with the
+2026-12-07 Founder-directed shorts sprint, adds a bounded **agentic CapCut handoff** in front of
+that same final-video lifecycle.
+
+Creator OS / Master Atelier owns durable production state, edit intent, review/approval evidence,
+and the canonical final-video record. CapCut remains the external NLE. An agent or local adapter
+may prepare and revise an editable CapCut project/draft, but CapCut is not the system of record
+and editing automation never implies publishing authority.
 
 ### The loop
 
@@ -190,6 +196,35 @@ its production. This is the **content inventory** for the team.
 | GET | `/ad-index` | Browse all codes (filterable) |
 | POST | `/ad-index/issue` | Issue a new code (called on approval) |
 | GET | `/ad-index/:code` | Single code detail |
+
+---
+
+## Agentic CapCut enhancement — shorts-first (Founder directive 2026-12-07)
+
+The first automation tranche is deliberately limited to **short-form** editing and must preserve
+the manual loop above.
+
+Required v1 capabilities:
+
+1. register/probe selected raw footage;
+2. produce word-level transcript timing and a durable rough-cut plan;
+3. create/open an editable CapCut Pro project/draft and import source media;
+4. apply the rough-cut plan;
+5. apply a 9:16 short-form caption/style preset;
+6. place bounded pre-rendered graphic overlays;
+7. stop at a Founder review checkpoint;
+8. apply timecoded revisions;
+9. export through CapCut and re-enter Creator OS through the existing final-cut endpoint.
+
+**Adapter rule:** do not encode brittle screen coordinates as the Master Atelier contract.
+Expose semantic operations (create/open project, import media, trim/place clip, place overlay,
+apply captions, save, export) and allow the local implementation beneath that boundary to evolve.
+
+**Fail-safe rule:** if reliable CapCut project control is not proven in the first three hours of
+the 20-hour sprint, retain agentic intake/transcript/edit planning and package the outputs for
+manual CapCut import. The existing download/re-upload loop remains valid and must not be broken.
+
+**Long-form is a fast follow**, not part of the shorts acceptance gate.
 
 ---
 
