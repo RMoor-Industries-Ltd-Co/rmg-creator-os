@@ -90,6 +90,171 @@ It runs as an explicitly parallel track with that deadline, scoped in
 [issue #53](https://github.com/RMoor-Industries-Ltd-Co/rmg-creator-os/issues/53) — plan first,
 deliberately not folded into the Phase A pull request, which stays narrow.
 
+
+---
+
+# Parallel, dated implementation track — CapCut Pro Agentic Shorts Sprint
+
+**Founder directive: 2026-12-07. Timebox: 20 Founder hours before vacation begins Friday,
+2026-12-11. Primary target: short-form footage. Long-form is a fast follow, not part of this
+track's acceptance gate.**
+
+This track activates the video-production portion of Master Atelier without replacing the
+governed phases below. It is intentionally narrow and builds on the already-working manual
+CapCut final-cut loop in Contract 19.
+
+## Sprint objective
+
+By the end of the 20-hour timebox, one raw vertical talking-head clip must be able to enter
+Master Atelier / Social Manager and produce an **editable CapCut Pro project/draft** through a
+machine-directed workflow that performs the repetitive editing work and stops for Founder
+review before final delivery.
+
+The minimum agentic path is:
+
+```text
+Raw vacation / talking-head footage
+        ↓
+Master Atelier video intake
+        ↓
+word-level transcript + edit plan
+        ↓
+rough-cut decision list
+        ↓
+CapCut Pro project/draft assembly
+        ↓
+branded captions + bounded graphic overlays
+        ↓
+machine QA
+        ↓
+Founder review / revision
+        ↓
+CapCut export
+        ↓
+existing Creator OS final-cut ingestion
+```
+
+The existing manual CapCut path remains the fallback and recovery path throughout this sprint.
+
+## Definition of "up and running agentically"
+
+The sprint is successful when all of the following are true for a real 9:16 short:
+
+1. The Founder identifies one raw source clip and invokes one bounded edit command/workflow.
+2. The system registers/probes the source and produces a word-aligned transcript.
+3. The system proposes and applies a rough cut that removes clear dead air, false starts, and
+   unwanted takes without requiring frame-by-frame manual cutting.
+4. CapCut Pro opens/receives an editable project or draft containing the resulting sequence.
+5. A short-form preset applies branded captions and at least one reusable graphics treatment.
+6. The system produces a preview/review checkpoint rather than auto-publishing.
+7. A timecoded Founder correction can be applied without rebuilding the entire project.
+8. The approved edit exports from CapCut and returns through the existing
+   `POST /productions/:id/final-cut` / final-video lifecycle.
+9. No social post is published automatically as a side effect of editing.
+
+## 20-hour milestone budget
+
+| Milestone | Budget | Exit criterion |
+|---|---:|---|
+| **S0 — Scope + current-lane verification** | 1.0 h | Current download/re-upload CapCut loop and final-video pin are verified; one short-form acceptance fixture is selected. |
+| **S1 — CapCut control proof** | 2.0 h | A local agent can create/open a CapCut project or editable draft, import one clip, make one deterministic timeline change, save, and read back/visually verify the result. |
+| **S2 — Intake + transcript + edit plan** | 3.0 h | Source metadata, word-level transcript, and durable rough-cut plan/EDL exist for the fixture clip. |
+| **S3 — Agentic rough cut in CapCut** | 4.0 h | The fixture's raw A-roll is assembled into an editable rough cut in CapCut from the persisted plan. |
+| **S4 — Shorts finish preset** | 4.0 h | 9:16 canvas, branded captions, safe-zone rules, and 1–3 reusable overlay/graphic treatments are applied. Complex animation is rendered externally and placed as media rather than keyframed through fragile UI automation. |
+| **S5 — Review, revision, export round trip** | 3.0 h | Founder can give at least one timecoded revision, receive the corrected draft, approve it, export it, and re-ingest the final through the existing Creator OS lane. |
+| **S6 — Field hardening + vacation capture readiness** | 2.0 h | A second real clip completes the path; capture/import checklist and known limitations are documented. |
+| **Contingency reserve** | 1.0 h | Held for CapCut connector/local-machine friction. |
+
+**Total: 20.0 hours.**
+
+## Hard go/no-go gate
+
+**S1 must pass inside the first 3 total sprint hours (S0 + S1).**
+
+If CapCut cannot be controlled reliably enough to create/import/change/save an editable project
+within that window, the sprint MUST NOT consume the remaining hours reverse-engineering brittle
+screen coordinates. Fall back to the existing manual CapCut handoff while keeping the agentic
+front half:
+
+```text
+intake → transcript → edit plan → generated assets/captions package → human import to CapCut
+```
+
+That fallback still improves vacation production immediately and preserves later work toward a
+more capable adapter.
+
+## Shorts preset — required v1 behavior
+
+The first preset is intentionally constrained:
+
+- format: 9:16 vertical;
+- primary use: Founder talking-head / direct-to-camera short;
+- rough cut: remove clear dead air, filler clusters, false starts, and abandoned takes;
+- captions: word-timed, brand vocabulary corrected, safe-zone aware;
+- graphics: title/callout/counter/lower-third class only for v1;
+- motion graphics: prefer pre-rendered transparent overlays (for example HyperFrames-style
+  output) over CapCut-native multi-layer keyframe construction;
+- audio: dialogue-first; simple normalization/leveling only in v1;
+- human gate: required before export is treated as canonical;
+- publishing: out of scope for the sprint.
+
+## Explicit non-scope for the 20-hour sprint
+
+Do not spend the shorts sprint on:
+
+- autonomous web B-roll acquisition;
+- long-form multi-chapter editing;
+- advanced motion tracking;
+- generalized NLE abstraction across Premiere/Resolve/Final Cut;
+- automatic preset self-modification without Founder acceptance;
+- autonomous publishing;
+- replacing the existing Creator OS production model;
+- a new repository, queue, or control plane.
+
+## Long-form fast follow
+
+After the shorts exit gate is proven, long-form should reuse the same intake, transcript,
+editorial-plan, CapCut adapter, review, and export path. The additional long-form work is:
+
+- chapter/segment planning;
+- long-form pause/take-selection policy;
+- B-roll/visual-beat plan;
+- per-segment graphics plan;
+- partial render/revision cache;
+- music/SFX policy over longer durations;
+- long-form QA and export profile.
+
+**Planning estimate: 10–16 additional focused hours after the shorts MVP**, assuming S1 proves
+the CapCut control surface. This estimate is not an authorization to widen the current sprint.
+
+## Universe impact for this sprint
+
+| Master Atelier Universe member | Classification | Sprint responsibility |
+|---|---|---|
+| `rmg-creator-os` | **REQUIRED UPDATE** | Owns durable video workflow state, CapCut handoff/adapter boundary, review state, final-cut ingestion, and the implementation plan. |
+| `rmg-piaar-system` | **REQUIRED UPDATE — governance/initiative only** | Records the Founder activation and sprint scope in the fleet initiative registry. |
+| `rmg-ai` | **AFFECTED / REVIEW** | May later supply ALLEN/ALLIE reasoning or an agent entrypoint; no code change is required to prove the shorts MVP. |
+| `rmg-piaar-mcps` | **AFFECTED / REVIEW** | Shared MCP fabric remains available if a governed connector is needed; do not move CapCut domain logic into the fabric for this sprint. |
+| `rmg-preview-gateway` | **NOT APPLICABLE to MVP** | No client-preview surface is required for vacation shorts. Revisit when remote review becomes a requirement. |
+
+This applicability-first classification prevents the phrase "update the Universe" from becoming
+a requirement to mutate every member repository.
+
+## Sprint closeout evidence
+
+Close the track only with:
+
+- one recorded fixture raw clip;
+- transcript/edit-plan artifact;
+- editable CapCut project/draft;
+- first-pass preview;
+- Founder revision evidence;
+- exported final;
+- Creator OS final-video record/readback;
+- known-limitations note;
+- hours actually consumed per milestone.
+
+
 ---
 
 # Phase A — Stabilize the Existing Execution Lane
