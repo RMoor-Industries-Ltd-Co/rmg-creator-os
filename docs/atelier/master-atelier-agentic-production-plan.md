@@ -167,6 +167,15 @@ The first completed short is therefore **not** a reason to stop the archive audi
 short proves the production path, new shorts may be processed while the broader Norwegian Aqua
 audit, Drive normalization, and selects-library build continue in parallel.
 
+## Ed + mathematical Brand Evaluator
+
+The reusable Assistant Editor and versioned scoring/gating architecture is defined in
+[`ed-brand-evaluator-architecture.md`](./ed-brand-evaluator-architecture.md).
+
+This is a cross-brand Master Atelier capability. ORR/Norwegian Aqua is the first calibration
+assignment. The first CapCut proof and evaluator calibration proceed in parallel; neither
+authorizes autonomous publishing.
+
 ## Sprint objective
 
 By the end of the 20-hour timebox, one raw vertical talking-head clip must be able to enter
