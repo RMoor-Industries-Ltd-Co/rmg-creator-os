@@ -103,6 +103,18 @@ This track activates the video-production portion of Master Atelier without repl
 governed phases below. It is intentionally narrow and builds on the already-working manual
 CapCut final-cut loop in Contract 19.
 
+## Audit gate — required before the implementation clock starts
+
+The 2026-12-07 readiness audit is recorded in
+[`audits/09-capcut-shorts-readiness-2026-12-07.md`](./audits/09-capcut-shorts-readiness-2026-12-07.md).
+
+**Audit verdict: CONDITIONAL GO.** The 20 Founder implementation hours do not begin until the
+official CapCut × ChatGPT integration proves an editable-draft round trip on the Founder's
+actual account/workstation workflow, or the Founder explicitly accepts the semi-agentic fallback.
+
+The audit also changes the preferred implementation order: test the supported CapCut integration
+before building any bespoke local GUI-automation worker.
+
 ## Sprint objective
 
 By the end of the 20-hour timebox, one raw vertical talking-head clip must be able to enter
