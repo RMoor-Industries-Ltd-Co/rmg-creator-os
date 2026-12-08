@@ -115,6 +115,58 @@ actual account/workstation workflow, or the Founder explicitly accepts the semi-
 The audit also changes the preferred implementation order: test the supported CapCut integration
 before building any bespoke local GUI-automation worker.
 
+## Vacation media intake and routing lane
+
+The ORR vacation workflow must support continuous daily ingestion while archive audit and editing
+continue in parallel.
+
+Drive intake root:
+
+- `00_INTAKE/01_NEW_MEDIA` — Founder/mobile upload landing zone for new photos and videos.
+- `00_INTAKE/90_NEEDS_REVIEW` — quarantine for media whose trip, lifecycle phase, privacy,
+  social appropriateness, or destination folder cannot be determined confidently.
+
+The intake router MUST:
+
+1. inspect new media metadata first;
+2. identify brand = ORR, trip, date/day, lifecycle phase, media type, and likely scene;
+3. preserve the original asset; Drive routing should be a parent-folder move, not destructive
+   re-encoding or duplicate upload;
+4. move confidently classified media to the canonical raw-media folder for that trip/phase;
+5. route ambiguous or potentially private/socially inappropriate media to `90_NEEDS_REVIEW`;
+6. record source folder, destination folder, classification, confidence, and routing timestamp;
+7. never move an item directly into selects, publishing, or archive merely because it appears
+   visually strong;
+8. allow the Assistant Editor audit to score and timecode the routed source later.
+
+The existing GNUVERSE/ALLEN Drive capability already exposes audited folder-create/file-move
+operations. The sprint should reuse that governed capability rather than inventing a second
+Drive organizer.
+
+This lane runs concurrently with production:
+
+```text
+DAILY VACATION CAPTURE
+        ↓
+00_INTAKE/01_NEW_MEDIA
+        ↓
+GNUVERSE / ALLEN ORGANIZER
+        ├── confident → canonical ORR trip / phase folder
+        └── ambiguous → 00_INTAKE/90_NEEDS_REVIEW
+                         │
+                         ▼
+              Assistant Editor Audit
+                         │
+                 Selects / Opportunities
+                         │
+                         ▼
+                    CapCut Production
+```
+
+The first completed short is therefore **not** a reason to stop the archive audit. Once the first
+short proves the production path, new shorts may be processed while the broader Norwegian Aqua
+audit, Drive normalization, and selects-library build continue in parallel.
+
 ## Sprint objective
 
 By the end of the 20-hour timebox, one raw vertical talking-head clip must be able to enter
