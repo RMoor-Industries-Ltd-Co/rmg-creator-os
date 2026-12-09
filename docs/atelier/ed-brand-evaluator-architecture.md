@@ -379,9 +379,92 @@ One asset may support multiple works (Short, Reel, long-form chapter, IG Story, 
 voiceover bed, atmosphere transition, comparison library, retrospective, etc.). Record reuse
 relationships; do not duplicate source media merely to represent multiple editorial roles.
 
-## 14. ORR pilot acceptance test
+## 14. Aqua operating phase — organization and production together
 
-Norwegian Aqua is the first evaluator calibration set.
+Norwegian Aqua is the first controlled ORR corpus unit.
+
+Ed does **not** wait for every Aqua asset to be perfectly normalized before producing from
+well-understood material. Conversely, active production must not stop corpus registration,
+classification, or controlled migration planning.
+
+### First still-first MVP: A Quiet First Dinner
+
+Use the registered Sukhothai still pool to prove the still-first path:
+
+```text
+registered stills
+  -> lightweight visual contact sheet
+  -> classify every still
+  -> select 6-8 distinct frames
+  -> sequence
+  -> crop/reframe notes
+  -> 2.5-3s holds
+  -> restrained motion / transition plan
+  -> music brief
+  -> IG Story / Reel / Short adaptations
+  -> Founder review
+```
+
+No voiceover is required for this MVP. Do not use unverified music.
+
+The music brief should specify genre family, target BPM/tempo range, energy curve,
+instrumentation/texture, instrumental/vocal preference, intro behavior, loop requirements,
+outro behavior, and emotional purpose. Candidate tracks sourced later from Epidemic Music or
+another approved library enter the music register with explicit rights/subscription provenance.
+
+### Aqua Day 1 boundary
+
+Complete metadata registration and high-confidence classification of the remaining Day 1
+contents before broad Day 2/Day 3 deep review.
+
+Day 2/Day 3 may still receive folder-level registration and targeted inspection when needed for
+a specific production question, but they are not the next broad audit surface.
+
+### Controlled Migration Batch 1
+
+Once Day 1 registration is sufficiently complete, freeze a conservative migration manifest.
+Favor obvious folder-level lifecycle destinations first. Ambiguous editorial/status folders
+remain review items.
+
+No `READY_FOR_MOVE`, `high confidence`, or equivalent state authorizes a Drive mutation.
+Founder authorization is separate.
+
+### Production opportunity queue
+
+Ed maintains content opportunities with durable lifecycle states. Initial vocabulary:
+
+```text
+DISCOVERED
+  -> PAPER_READY
+  -> MUSIC_NEEDED / VO_NEEDED / PRIVACY_HOLD
+  -> PRODUCTION_READY
+  -> IN_EDIT
+  -> FOUNDER_REVIEW
+```
+
+Existing downstream approval/final/publish governance remains unchanged.
+
+The queue begins with:
+
+1. *The Quiet Exhale* — retained CapCut picture-first candidate, awaiting preview verification.
+2. *A Quiet First Dinner* — still-first MVP.
+3. Other Aqua opportunities ordered by readiness, not merely discovery date.
+
+### Long-form continuity
+
+Every meaningful select/opportunity should carry its applicable Aqua long-form chapter
+relationship where one exists. Shorts, Stories, Reels, carousels, and still sequences are
+micro-content views over the same editorial memory, not isolated one-off productions.
+
+### Expansion rule
+
+After Aqua establishes a stable register, organization pattern, production queue, and controlled
+migration process, repeat the same operating model on the next ORR trip. Do not redesign Ed per
+trip.
+
+## 15. ORR pilot acceptance test
+
+Norwegian Aqua is the first evaluator calibration set and first controlled corpus unit.
 
 The pilot succeeds when Master Atelier can:
 
@@ -392,9 +475,16 @@ The pilot succeeds when Master Atelier can:
 5. capture Founder accept/reject/modify feedback as calibration evidence;
 6. produce at least one approved profile-change proposal from accumulated evidence without
    auto-activating it;
-7. switch Ed to a second brand profile without changing Ed's core implementation.
+7. register and classify the Aqua corpus with stable source/catalog identity and multi-use roles;
+8. take *A Quiet First Dinner* from registered stills to a Founder-reviewable still-first paper
+   production with visual sequence, motion/transition plan, and music brief;
+9. freeze a controlled Day 1 migration manifest without executing unauthorized source mutations;
+10. maintain both micro-content opportunity states and long-form chapter relationships;
+11. switch Ed to a second brand profile without changing Ed's core implementation; and
+12. apply the same corpus-processing/production model to a second ORR trip without redefining
+    Ed's role.
 
-## 15. Current production proof
+## 16. Current production proof
 
 The first ORR short, *The Quiet Exhale*, remains the immediate production proof. Its CapCut
 round trip and the evaluator architecture are parallel tracks: the evaluator must not delay the
