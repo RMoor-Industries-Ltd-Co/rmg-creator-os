@@ -279,6 +279,13 @@ Ed MAY:
 - propose Drive organization;
 - prepare CapCut jobs;
 - propose reusable brand-rule/profile changes.
+- register and classify media/music assets into the reusable editorial corpus;
+- propose canonical catalog names while preserving original filenames/source ids;
+- identify multi-use content roles for a single asset;
+- assemble still-first sequence plans with intentional motion/transitions;
+- classify music by editorial character and recommend music-to-story or story-to-music matches;
+- create media-first story opportunities and voiceover briefs;
+- retrieve reusable visuals/music for future voice-first story assembly.
 
 Ed MAY NOT:
 
@@ -289,7 +296,90 @@ Ed MAY NOT:
 - approve his own final creative;
 - publish autonomously.
 
-## 13. ORR pilot acceptance test
+## 13. Editorial corpus, music, and bidirectional story construction
+
+Ed also acts as a Master Atelier content manager/editor for the reusable corpus.
+
+### Asset register
+
+Every encountered asset receives at least REGISTER and CLASSIFY treatment. Deeper work is
+adaptive:
+
+```text
+REGISTER -> CLASSIFY -> EVALUATE -> DISSECT -> PRODUCTION ANALYZE
+```
+
+Catalog records should preserve source identity and may additionally carry a stable catalog id,
+canonical catalog name, current/proposed path, trip/day/event, technical facts, people/privacy,
+scene/subject, emotional tone, editorial roles, brand/evaluator state, timecoded selects,
+reuse roles, and production history.
+
+A source file is not physically renamed merely to improve catalog readability unless a
+controlled migration separately authorizes that mutation.
+
+### Music as an editorial asset
+
+Music joins images/video/audio/scripts as a cataloged editorial asset class.
+
+For tracks where evidence exists, retain fields such as:
+
+- provider/source (including Epidemic Music where applicable);
+- track title / artist;
+- genre and subgenre/style;
+- BPM/tempo;
+- energy and mood;
+- instrumental/vocal;
+- duration;
+- useful intro/loop/outro windows;
+- brand fit;
+- scene/content-format fit;
+- source/license reference;
+- acquisition/download context;
+- rights state;
+- productions where used.
+
+Initial ORR-relevant genre families include hip-hop, jazz, neo-soul, and smooth R&B.
+
+**Epidemic Music is an approved catalog source for discovery and production planning, not an
+automatic rights PASS.** The Founder having an Epidemic account is useful context, but every
+outward-use decision must retain the applicable rights/subscription/channel provenance needed
+for the production. No direct Epidemic integration is assumed by this design.
+
+### Still-first MVP
+
+A coherent group of stills may become a production candidate before voiceover is available:
+
+```text
+stills -> sequence -> holds/motion -> transitions -> music -> copy requirements -> Story/Reel/Short
+```
+
+Brand configuration governs transition/motion language. ORR should favor intentional,
+restrained treatment rather than effects for their own sake.
+
+### Media-first
+
+```text
+media -> discovered story -> selects -> working sequence -> optional VOICEOVER_NEEDED brief
+```
+
+Missing voiceover must not block visual story discovery or corpus organization.
+
+### Voice-first
+
+```text
+voice -> transcript -> semantic/emotional beats -> corpus retrieval -> visual/music assembly -> edit
+```
+
+This is the intended future state for Founder voice-driven production: a supplied thought or
+recording can retrieve reusable cataloged imagery and music that support the story.
+
+### Multi-use rule
+
+One asset may support multiple works (Short, Reel, long-form chapter, IG Story, carousel,
+voiceover bed, atmosphere transition, comparison library, retrospective, etc.). Record reuse
+relationships; do not duplicate source media merely to represent multiple editorial roles.
+
+## 14. ORR pilot acceptance test
 
 Norwegian Aqua is the first evaluator calibration set.
 
@@ -304,7 +394,7 @@ The pilot succeeds when Master Atelier can:
    auto-activating it;
 7. switch Ed to a second brand profile without changing Ed's core implementation.
 
-## 14. Current production proof
+## 15. Current production proof
 
 The first ORR short, *The Quiet Exhale*, remains the immediate production proof. Its CapCut
 round trip and the evaluator architecture are parallel tracks: the evaluator must not delay the
