@@ -222,7 +222,7 @@ describe('a racing reviewer cannot leave a file in the approved folder without a
 });
 
 describe('an in-flight removal is never presented as done', () => {
-  it('route-level: a retried DELETE on a record stuck in `moving` answers 202 pending, ok:false', async () => {
+  it('route-level: a retried DELETE on a record stuck in `moving` answers 409 removal_in_progress, ok:false', async () => {
     const { default: Fastify } = await import('fastify');
     const { default: cookie } = await import('@fastify/cookie');
     const { registerRemovalRoutes } = await import('../../src/removal/routes.js');
@@ -236,7 +236,32 @@ describe('an in-flight removal is never presented as done', () => {
     registerRemovalRoutes(app, { service: svc, sessionEmail: () => 'editor@rmg.test', founderPrincipals: new Map(), stepUp: { secret: 's', maxAgeSeconds: 900, configured: true } });
     await app.ready();
     const r = await app.inject({ method: 'DELETE', url: '/assets/a1' });
-    expect(r.statusCode).toBe(202);
-    expect(r.json()).toMatchObject({ ok: false, pending: true, state: 'moving' });
+    expect(r.statusCode).toBe(409);
+    expect(r.json()).toMatchObject({ ok: false, pending: true, code: 'removal_in_progress', state: 'moving' });
+  });
+});
+
+describe('realign never places a file into the approved folder (R1)', () => {
+  it('a stale approved ledger read cannot pull a file into the approved folder', async () => {
+    owned();
+    const rid = (await svc.remove('asset', 'a1', ACTOR)).removal.id;
+    await approve(rid); // ledger: approved_for_purge, file in the approved folder
+    // the file has meanwhile been moved to pending (a revoke in flight); an unverified review now realigns
+    drive.files.get('file-a1')!.meta.parents = [FOLDERS.pending];
+    drive.noopNextMoves = 1; // the FIRST move answers OK but changes nothing => `unknown` => realign runs and its own move is real
+    expect((await errOf(svc.review(rid, 'recovery_hold', ACTOR))).code).toBe('move_unverified');
+    expect(drive.parentsOf('file-a1')).toEqual([FOLDERS.pending]); // NOT pulled into the approved folder by the stale ledger
+  });
+});
+
+describe('review never pulls a file out of a non-trash folder (security review)', () => {
+  it('a file a human put back into the protected library is left alone by a hold request', async () => {
+    owned();
+    const rid = (await svc.remove('asset', 'a1', ACTOR)).removal.id;
+    drive.files.get('file-a1')!.meta.parents = [FOLDERS.library];
+    const moves = drive.callsTo('moveFile').length;
+    expect((await errOf(svc.review(rid, 'recovery_hold', ACTOR))).code).toBe('not_in_trash');
+    expect(drive.callsTo('moveFile')).toHaveLength(moves);
+    expect(drive.parentsOf('file-a1')).toEqual([FOLDERS.library]);
   });
 });

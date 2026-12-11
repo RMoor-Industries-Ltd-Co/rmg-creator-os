@@ -96,7 +96,8 @@ export function registerRemovalRoutes(app: FastifyInstance, deps: RemovalRouteDe
       // Same `ok` shape the dashboard already expects, plus what actually happened.
       // A record still in flight (another request is mid-move, or a crash left it for reconcile) is NOT "removed yet".
       if (['requested', 'moving', 'restoring'].includes(res.removal.state)) {
-        return reply.code(202).send({ ok: false, pending: true, removalId: res.removal.id, outcome: res.outcome, state: res.removal.state, recoverable: true, idempotent: res.idempotent });
+        // 409 (not 202): every client that tests `res.ok` must treat this as "not removed yet", and the dashboard shows `error`.
+        return reply.code(409).send({ ok: false, pending: true, code: 'removal_in_progress', error: 'this removal is still being processed (or needs reconciliation); the item is not removed yet', removalId: res.removal.id, outcome: res.outcome, state: res.removal.state, recoverable: true, idempotent: res.idempotent });
       }
       return { ok: true, removalId: res.removal.id, outcome: res.outcome, state: res.removal.state, recoverable: res.recoverable, idempotent: res.idempotent };
     } catch (err) {

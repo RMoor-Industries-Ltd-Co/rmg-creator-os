@@ -29,6 +29,7 @@ export class FakeDrive implements RemovalDrive {
   files = new Map<string, FakeFile>();
   calls: Array<{ op: string; args: unknown }> = [];
   failMove = false;
+  noopNextMoves = 0; // the next N move calls answer OK but change nothing
   moveIsSilentNoop = false; // provider says OK but nothing moved (the ambiguous case)
   failMetadataFor = new Set<string>();
   failListFolder = false;
@@ -70,6 +71,7 @@ export class FakeDrive implements RemovalDrive {
   async moveFile(id: string, opts: { addParent: string; removeParents: string[] }) {
     this.calls.push({ op: 'moveFile', args: { id, ...opts } });
     if (this.failMove) throw new Error('Drive move failed (503)');
+    if (this.noopNextMoves > 0) { this.noopNextMoves--; return; }
     if (this.moveIsSilentNoop) return;
     const f = this.files.get(id);
     if (!f) throw new Error('Drive move failed (404)');

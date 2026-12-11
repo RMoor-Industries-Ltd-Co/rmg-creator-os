@@ -264,6 +264,12 @@ export class RemovalService {
     if (fp.kind === 'unknown') throw new RemovalError(502, 'provider_unavailable', 'the storage provider could not be read; nothing was changed — retry');
     if (fp.kind === 'absent') throw new RemovalError(409, 'file_missing', 'the file is no longer present');
     const meta = fp.meta;
+    // A review only moves a file BETWEEN managed-trash folders. A file that has been put anywhere else (a library folder, a
+    // production folder) is not ours to touch on a label change: refuse and leave it alone for a human.
+    const managed = new Set([trash.pendingId, trash.approvedId, trash.holdId]);
+    if (meta.parents.length === 0 || !meta.parents.every((x) => managed.has(x))) {
+      throw new RemovalError(409, 'not_in_trash', 'the file is no longer in managed trash (it was moved by hand); nothing was changed — reconcile and investigate', { removalId, parents: meta.parents });
+    }
     const dest = folderOf(trash, to);
     if (!(meta.parents.length === 1 && meta.parents[0] === dest)) {
       const moved = await this.moveAndVerify(rec.driveFileId, dest, meta.parents);
@@ -571,6 +577,9 @@ export class RemovalService {
       const trash = this.cfg.trash;
       const rec = await this.store.get(removalId);
       if (!trash || !rec || !rec.driveFileId || !isLabel(rec.state)) return;
+      // Never realign INTO the approved folder: a stale read of the ledger must not be able to place a file where a purge
+      // could be carried out. Realigning may only move a file OUT of it, or between pending review and hold.
+      if (rec.state === 'approved_for_purge') return;
       const want = folderOf(trash, rec.state);
       const p = await this.probe(rec.driveFileId);
       if (p.kind !== 'found' || p.meta.providerTrashed) return;
