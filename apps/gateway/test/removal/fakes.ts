@@ -172,7 +172,9 @@ export class MemoryStore implements RemovalStore {
     let rows = [...this.ledger.values()].filter((r) => (!f.states || f.states.includes(r.state as RemovalState)) && (!f.subjectType || r.subjectType === f.subjectType));
     rows = rows.sort((a, b) => +b.stateChangedAt - +a.stateChangedAt || (a.id < b.id ? 1 : -1));
     const limit = f.limit ?? 50;
-    return { items: rows.slice(0, limit).map((r) => ({ ...r })), nextCursor: null };
+    const offset = f.cursor ? Number(f.cursor) : 0;
+    const next = offset + limit < rows.length ? String(offset + limit) : null;
+    return { items: rows.slice(offset, offset + limit).map((r) => ({ ...r })), nextCursor: next };
   }
   async events(id: string) { return this.eventLog.filter((e) => e.removalId === id); }
   async usage(): Promise<UsageRow[]> {

@@ -1260,7 +1260,7 @@ app.post<{
   if (ids.length > 0) {
     if (!drive) return reply.code(503).send({ error: 'Drive not configured' });
     for (const assetId of ids) {
-      const [asset] = await db.select().from(tables.assets).where(eq(tables.assets.id, assetId));
+      const [asset] = await db.select().from(tables.assets).where(and(eq(tables.assets.id, assetId), isNull(tables.assets.removalId)));
       if (!asset || !asset.driveFileId) return reply.code(404).send({ error: `source asset not found: ${assetId}` });
       try {
         const { bytes } = await drive.download(asset.driveFileId);
@@ -1450,7 +1450,7 @@ async function renderCustomVideo(
     let audioBytes: Buffer;
     let audioExt = 'mp3';
     if (opts.audioAssetId) {
-      const [a] = await db.select().from(tables.assets).where(eq(tables.assets.id, opts.audioAssetId));
+      const [a] = await db.select().from(tables.assets).where(and(eq(tables.assets.id, opts.audioAssetId), isNull(tables.assets.removalId)));
       if (!a?.driveFileId || !drive) throw new Error('audio asset unavailable');
       const dl = await drive.download(a.driveFileId);
       audioBytes = dl.bytes;
@@ -1470,7 +1470,7 @@ async function renderCustomVideo(
     await writeFile(audioPath, audioBytes);
     const imagePaths: string[] = [];
     for (const aid of opts.imageAssetIds) {
-      const [a] = await db.select().from(tables.assets).where(eq(tables.assets.id, aid));
+      const [a] = await db.select().from(tables.assets).where(and(eq(tables.assets.id, aid), isNull(tables.assets.removalId)));
       if (!a?.driveFileId || !drive) continue;
       const { bytes } = await drive.download(a.driveFileId);
       const ext = (a.mimeType.split('/')[1] || 'jpg').replace(/[^\w]/g, '');
@@ -1739,13 +1739,13 @@ async function hostVoiceTrack(
   // asset is already publicly served, so return its raw URL (nothing re-hosted or overwritten).
   if (!audioAssetId && (prod.voiceTakeAssetIdV3 || prod.voiceTakeAssetIdV2)) {
     const takeId = (prod.voiceTakeAssetIdV3 ?? prod.voiceTakeAssetIdV2)!;
-    const [take] = await db.select().from(tables.assets).where(eq(tables.assets.id, takeId));
+    const [take] = await db.select().from(tables.assets).where(and(eq(tables.assets.id, takeId), isNull(tables.assets.removalId)));
     if (take?.driveFileId) return `${PUBLIC_API_BASE}/assets/${take.id}/raw`;
   }
 
   let bytes: Buffer;
   if (audioAssetId) {
-    const [a] = await db.select().from(tables.assets).where(eq(tables.assets.id, audioAssetId));
+    const [a] = await db.select().from(tables.assets).where(and(eq(tables.assets.id, audioAssetId), isNull(tables.assets.removalId)));
     if (!a?.driveFileId || !drive) throw new Error('audio asset unavailable');
     bytes = (await drive.download(a.driveFileId)).bytes;
   } else {
@@ -1940,7 +1940,7 @@ async function renderAssembly(
     const segments: Segment[] = [];
     for (const [i, it] of opts.items.entries()) {
       if (it.type === 'image') {
-        const [a] = await db.select().from(tables.assets).where(eq(tables.assets.id, it.id));
+        const [a] = await db.select().from(tables.assets).where(and(eq(tables.assets.id, it.id), isNull(tables.assets.removalId)));
         if (!a?.driveFileId || !drive) continue;
         const bytes = (await drive.download(a.driveFileId)).bytes;
         const ext = (a.mimeType.split('/')[1] || 'jpg').replace(/[^\w]/g, '');
@@ -1948,7 +1948,7 @@ async function renderAssembly(
         await writeFile(p, bytes);
         segments.push({ type: 'image', path: p });
       } else {
-        const [v] = await db.select().from(tables.videos).where(eq(tables.videos.id, it.id));
+        const [v] = await db.select().from(tables.videos).where(and(eq(tables.videos.id, it.id), isNull(tables.videos.removalId)));
         if (!v) continue;
         const bytes = await bytesForVideo(v);
         if (!bytes) continue;
@@ -2106,12 +2106,12 @@ app.post<{
   let imgBytes: Buffer | null = null;
   let imgMime = 'image/jpeg';
   if (stillAssetId) {
-    const [img] = await db.select().from(tables.assets).where(eq(tables.assets.id, stillAssetId));
+    const [img] = await db.select().from(tables.assets).where(and(eq(tables.assets.id, stillAssetId), isNull(tables.assets.removalId)));
     if (!img?.driveFileId) return reply.code(404).send({ error: 'image asset not found' });
     imgBytes = (await drive.download(img.driveFileId)).bytes;
     imgMime = img.mimeType || 'image/jpeg';
   } else if (sourceVideoId) {
-    const [v] = await db.select().from(tables.videos).where(eq(tables.videos.id, sourceVideoId));
+    const [v] = await db.select().from(tables.videos).where(and(eq(tables.videos.id, sourceVideoId), isNull(tables.videos.removalId)));
     if (!v) return reply.code(404).send({ error: 'source still not found' });
     imgBytes = await bytesForVideo(v);
     imgMime = /\.png(\?|$)/i.test(v.videoUrl ?? '') ? 'image/png' : 'image/jpeg';

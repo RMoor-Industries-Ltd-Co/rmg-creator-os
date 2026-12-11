@@ -71,3 +71,15 @@ describe('no destructive provider or database path exists in application source'
     expect(m.replace(/--.*$/gm, '')).not.toMatch(/'purged'|'deleted'|'expired'/); // comments may mention them; the schema must not
   });
 });
+
+describe('tombstoned rows can never be used as render inputs', () => {
+  it('every by-id asset/video lookup in the gateway excludes tombstoned rows', () => {
+    const files = walk(join(ROOT, 'apps/gateway/src')).filter((p) => p.endsWith('.ts') && !p.includes('/removal/'));
+    const bad: string[] = [];
+    for (const f of files) {
+      const src = strip(read(f));
+      for (const m of src.matchAll(/\.from\(tables\.(assets|videos)\)\s*\.where\(\s*eq\(/g)) bad.push(`${f.replace(ROOT, '')}: ${src.slice(m.index!, m.index! + 90).replace(/\s+/g, ' ')}`);
+    }
+    expect(bad).toEqual([]);
+  });
+});

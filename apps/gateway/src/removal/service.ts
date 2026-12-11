@@ -125,7 +125,10 @@ export class RemovalService {
       return this.asResult(done ?? claim.record, !done);
     }
 
-    // ── trash: write-ahead claim FIRST, then provider, then commit ──
+    // ── trash: the layout must be verified BEFORE anything is recorded or moved ──
+    const problems = await this.trashProblems();
+    if (problems.length) throw new RemovalError(409, 'trash_unavailable', 'managed trash is not ready; nothing was moved. ' + problems.join('; '), { problems });
+    // ── write-ahead claim FIRST, then provider, then commit ──
     const trash = this.cfg.trash!;
     const claim = await this.store.claim({ id: this.newId(), subject, outcome: 'trash', state: 'requested', reason: why, reasonCode: plan.reasonCode, actor: actor.email, actorPrincipal: actor.principal, dependents: plan.dependents });
     if (!claim.created) return this.asResult(claim.record, true); // concurrent/retried removal: same record, no second move
@@ -201,6 +204,8 @@ export class RemovalService {
     if (fp.kind === 'unknown') throw await revert(new RemovalError(502, 'provider_unavailable', 'the storage provider could not be read; nothing was changed — retry'));
     if (fp.kind === 'absent') throw await revert(new RemovalError(409, 'file_missing', 'the file is no longer present in managed trash'));
     const meta = fp.meta;
+    // In the provider's OWN trash the file auto-expires; a re-parent would not rescue it and "restored" would hide the risk.
+    if (meta.providerTrashed) throw await revert(new RemovalError(409, 'file_in_provider_trash', 'the file is in the storage provider\'s own (auto-expiring) trash; restore it from there first, then retry', { removalId: rec.id }));
     const origin = originals[0]!;
     const alreadyBack = meta.parents.includes(origin) && meta.parents.length === 1;
     // Only a file that is still in managed trash is restored by moving; anything else is not where the ledger says.
@@ -266,6 +271,7 @@ export class RemovalService {
     const meta = fp.meta;
     // A review only moves a file BETWEEN managed-trash folders. A file that has been put anywhere else (a library folder, a
     // production folder) is not ours to touch on a label change: refuse and leave it alone for a human.
+    if (meta.providerTrashed) throw new RemovalError(409, 'file_in_provider_trash', 'the file is in the storage provider\'s own (auto-expiring) trash; restore it from there first', { removalId });
     const managed = new Set([trash.pendingId, trash.approvedId, trash.holdId]);
     if (meta.parents.length === 0 || !meta.parents.every((x) => managed.has(x))) {
       throw new RemovalError(409, 'not_in_trash', 'the file is no longer in managed trash (it was moved by hand); nothing was changed — reconcile and investigate', { removalId, parents: meta.parents });
@@ -489,7 +495,7 @@ export class RemovalService {
 
     // Trashed items whose label disagrees with the folder they are actually in: the folder is the truth.
     if (trash) {
-      const { items } = await this.store.list({ states: [...TRASH_LABELS], limit: 200 });
+      const items = await this.listAll({ states: [...TRASH_LABELS] });
       for (const rec of items) {
         if (!rec.driveFileId) continue;
         const fp = await this.probe(rec.driveFileId);
@@ -528,7 +534,7 @@ export class RemovalService {
     }
 
     // Detached records whose subject was never tombstoned (crash between the two writes): finish the tombstone.
-    const { items: detached } = await this.store.list({ states: ['detached'], limit: 200 });
+    const detached = await this.listAll({ states: ['detached'] });
     for (const rec of detached) {
       const subj = await this.store.loadSubject(rec.subjectType as RemovalSubjectType, rec.subjectId);
       if (subj && subj.removalId !== rec.id) {
@@ -552,6 +558,45 @@ export class RemovalService {
       this.log('removal commit failed; record left for reconciliation', { removalId, error: errText(err) });
       throw new RemovalError(500, 'commit_failed', 'the file was handled but the record could not be finalized; it will be reconciled', { removalId, recoverable: true });
     }
+  }
+
+  /** Every record matching the filter, page by page (reconciliation must never silently stop at the newest page). */
+  private async listAll(filter: Omit<ListFilter, 'cursor' | 'limit'>): Promise<LedgerRecord[]> {
+    const out: LedgerRecord[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < 200; page++) {
+      const r = await this.store.list({ ...filter, limit: 100, cursor });
+      out.push(...r.items);
+      if (!r.nextCursor) return out;
+      cursor = r.nextCursor;
+    }
+    return out;
+  }
+
+  /**
+   * Is the managed-trash layout actually usable? Same checks as the read-only storage check. A file is moved ONLY when this
+   * passes: mis-provisioned folders (a label folder under the library, a missing Approved folder) must never receive files.
+   */
+  private async trashProblems(): Promise<string[]> {
+    const t = this.cfg.trash;
+    if (!t) return ['trash is not configured'];
+    const problems: string[] = [];
+    const labelFolders: Array<[string, string]> = [['pending_review', t.pendingId], ['approved_for_purge', t.approvedId], ['recovery_hold', t.holdId]];
+    for (const [label, id] of labelFolders) {
+      const p = await this.probe(id);
+      if (p.kind === 'unknown') problems.push(`${label}: storage could not be read`);
+      else if (p.kind === 'absent') problems.push(`${label}: folder does not exist`);
+      else {
+        if (p.meta.providerTrashed) problems.push(`${label}: folder is in the provider's trash`);
+        if (!p.meta.capabilities.canAddChildren) problems.push(`${label}: folder is not writable`);
+        if (t.rootId && !p.meta.parents.includes(t.rootId)) problems.push(`${label}: folder is not under the trash root`);
+      }
+    }
+    if (t.rootId) {
+      const r = await this.probe(t.rootId);
+      if (r.kind !== 'found' || r.meta.providerTrashed) problems.push('root: trash root is missing, unreadable or in the provider\'s trash');
+    }
+    return problems;
   }
 
   private async fail(removalId: string, actor: string, err: unknown) {

@@ -265,3 +265,37 @@ describe('review never pulls a file out of a non-trash folder (security review)'
     expect(drive.parentsOf('file-a1')).toEqual([FOLDERS.library]);
   });
 });
+
+describe('Codex review findings (final head 7df848b)', () => {
+  it('P1: restore refuses a file that sits in the provider\'s OWN trash — it is never marked restored', async () => {
+    owned();
+    const rid = (await svc.remove('asset', 'a1', ACTOR)).removal.id;
+    drive.files.get('file-a1')!.meta.providerTrashed = true;
+    const e = await errOf(svc.restore(rid, ACTOR));
+    expect([e.status, e.code]).toEqual([409, 'file_in_provider_trash']);
+    expect(store.ledger.get(rid)!.state).toBe('pending_review');
+    expect(store.subject('asset', 'a1').removalId).toBe(rid); // still tombstoned: the risk stays visible
+    expect((await errOf(svc.review(rid, 'recovery_hold', ACTOR))).code).toBe('file_in_provider_trash');
+  });
+
+  it('P2: reconcile walks EVERY page — an oldest-record loss beyond the first 200 is still reported', async () => {
+    for (let i = 1; i <= 205; i++) owned(`a${i}`, `file-${i}`);
+    for (let i = 1; i <= 205; i++) await svc.remove('asset', `a${i}`, ACTOR);
+    drive.purgeManually('file-1'); // the oldest record's file vanishes
+    const rep = await svc.reconcile();
+    expect(rep.unresolved.filter((u) => u.kind === 'unexpected_missing')).toHaveLength(1);
+  }, 30_000);
+
+  it('P2: movement is gated on a READY layout — a label folder under the library, or a missing one, means nothing is claimed or moved', async () => {
+    owned();
+    drive.files.get(FOLDERS.pending)!.meta.parents = [FOLDERS.library]; // mis-provisioned: not under the trash root
+    const e = await errOf(svc.remove('asset', 'a1', ACTOR));
+    expect([e.status, e.code]).toEqual([409, 'trash_unavailable']);
+    drive.files.get(FOLDERS.pending)!.meta.parents = [FOLDERS.root];
+    drive.files.delete(FOLDERS.approved); // Approved for Purge does not exist
+    expect((await errOf(svc.remove('asset', 'a1', ACTOR))).code).toBe('trash_unavailable');
+    expect(drive.callsTo('moveFile')).toHaveLength(0);
+    expect(store.ledger.size).toBe(0); // not even a write-ahead row
+    expect(drive.parentsOf('file-a1')).toEqual([FOLDERS.owned]);
+  });
+});
