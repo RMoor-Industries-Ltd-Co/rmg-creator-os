@@ -87,6 +87,15 @@ describe('the Founder gate on purge approval cannot be bypassed (M1)', () => {
     expect((await errOf(svc.acknowledgePurge(rid, FOUNDER, { reason: 'x' }))).code).toBe('purge_not_approved');
   });
 
+  it('an interrupted RESTORE found with its file in the approved folder reverts to its recorded prior state — never to the folder\'s label', async () => {
+    owned();
+    const rid = (await svc.remove('asset', 'a1', ACTOR)).removal.id;
+    await store.transition(rid, ['pending_review'], { to: 'restoring' }, { actor: 'x', detail: { from: 'pending_review' } });
+    drive.files.get('file-a1')!.meta.parents = [FOLDERS.approved];
+    await svc.reconcile();
+    expect(store.ledger.get(rid)!.state).toBe('pending_review');
+  });
+
   it('a stuck `moving` record found in the approved folder is not promoted either', async () => {
     owned();
     drive.throwAfterMove = true;

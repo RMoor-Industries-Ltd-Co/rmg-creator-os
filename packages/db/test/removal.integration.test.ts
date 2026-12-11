@@ -287,6 +287,8 @@ d('recoverable removal — PostgreSQL store (migration 0025)', () => {
       // approved: even then, an ack row is required by the other trigger, and a bare ack insert needs the ledger state first
       const { id } = await approvedRemoval();
       await expect(pool.query(`insert into removal_purge_acks (removal_id, actor, reason, absence_evidence) values ($1,'x','r','{}')`, [id])).rejects.toThrow(/requires the ledger row/);
+      // a raw INSERT cannot fabricate a ledger row in a later state either
+      await expect(pool.query(`insert into removal_ledger (id, subject_type, subject_id, outcome, state, reason, reason_code, actor) values ('raw-fab','asset','x','trash','purge_acknowledged','r','c','a')`)).rejects.toThrow(/may only be created as/);
       await store.acknowledgePurge(id, ackInput());
       // terminal: cannot be moved back out
       await expect(pool.query(`update removal_ledger set state='approved_for_purge' where id=$1`, [id])).rejects.toThrow(/terminal/);

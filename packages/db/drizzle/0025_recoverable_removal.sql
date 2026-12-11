@@ -160,4 +160,18 @@ $$;--> statement-breakpoint
 
 DROP TRIGGER IF EXISTS removal_purge_acks_require_state ON "removal_purge_acks";--> statement-breakpoint
 CREATE TRIGGER removal_purge_acks_require_state BEFORE INSERT ON "removal_purge_acks"
-  FOR EACH ROW EXECUTE FUNCTION removal_purge_acks_require_state();
+  FOR EACH ROW EXECUTE FUNCTION removal_purge_acks_require_state();--> statement-breakpoint
+
+-- A ledger row can only be INSERTED in a pre-effect state: no raw insert can fabricate a purge or any later state.
+CREATE OR REPLACE FUNCTION removal_ledger_guard_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.state NOT IN ('requested', 'detached', 'blocked') THEN
+    RAISE EXCEPTION 'a removal record may only be created as requested, detached or blocked (got %)', NEW.state USING ERRCODE = 'restrict_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;--> statement-breakpoint
+
+DROP TRIGGER IF EXISTS removal_ledger_guard_insert ON "removal_ledger";--> statement-breakpoint
+CREATE TRIGGER removal_ledger_guard_insert BEFORE INSERT ON "removal_ledger"
+  FOR EACH ROW EXECUTE FUNCTION removal_ledger_guard_insert();

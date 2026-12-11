@@ -42,9 +42,10 @@ export function registerRemovalRoutes(app: FastifyInstance, deps: RemovalRouteDe
     const fetchSite = request.headers['sec-fetch-site'];
     if (typeof origin === 'string' && origin !== '' && origin !== 'null') {
       if (deps.allowedOrigins?.has(origin)) return true;
-      const host = (request.headers['x-forwarded-host'] ?? request.headers.host) as string | undefined;
+      // `Host` only: X-Forwarded-Host is client-controllable and must never decide who counts as same-origin.
+      const host = request.headers.host;
       try {
-        return !!host && new URL(origin).host === host.split(',')[0]!.trim();
+        return !!host && new URL(origin).host === host;
       } catch {
         return false;
       }

@@ -228,6 +228,13 @@ describe('browser CSRF defence on state-changing removal routes', () => {
     const read = await app.inject({ method: 'GET', url: '/admin/trash', headers: as('editor@rmg.test', { origin: 'https://evil.example' }) });
     expect(read.statusCode).toBe(200);
   });
+  it('X-Forwarded-Host cannot make a foreign Origin look same-origin (only Host counts)', async () => {
+    const r = await app.inject({ method: 'DELETE', url: '/assets/a1', headers: as('editor@rmg.test', { host: 'rmg-creator-os.rmasters.group', origin: 'https://evil.rmasters.group', 'x-forwarded-host': 'evil.rmasters.group' }) });
+    expect([r.statusCode, r.json().code]).toEqual([403, 'origin_not_allowed']);
+  });
+  it('a malformed inventory cursor is a 400, not a 500', async () => {
+    expect((await app.inject({ method: 'GET', url: '/admin/trash?cursor=bad%7Cx', headers: as('editor@rmg.test') })).statusCode).toBe(400);
+  });
   it('Founder actions are covered too', async () => {
     await app.inject({ method: 'DELETE', url: '/assets/a1', headers: as('editor@rmg.test') });
     const r = await app.inject({ method: 'POST', url: '/admin/trash/rm-1/approve-for-purge', headers: as(FOUNDER, { cookie: freshStepUp(FOUNDER), origin: 'https://evil.example' }) });

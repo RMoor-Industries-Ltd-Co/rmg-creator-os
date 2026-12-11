@@ -347,6 +347,10 @@ export class RemovalService {
 
   // ── reports ───────────────────────────────────────────────────────────────────────────────────────────────────
   inventory(filter: ListFilter) {
+    if (filter.cursor) {
+      const [ts, id] = filter.cursor.split('|');
+      if (!ts || !id || Number.isNaN(Date.parse(ts))) throw new RemovalError(400, 'invalid_cursor', 'the cursor is not valid; restart from the first page');
+    }
     return this.store.list(filter);
   }
 
@@ -456,8 +460,15 @@ export class RemovalService {
             const r = await this.store.commitRestored(rec.id, ['restoring'], { to: 'restored', restoredAt: new Date(), restoredBy: 'reconciler' }, { actor: 'reconciler', detail: { reconciled: true } });
             if (r) report.repaired.push({ removalId: rec.id, from: state, to: 'restored', why: 'file found at its original location' });
           } else if (label) {
-            const r = await this.store.transition(rec.id, ['restoring'], { to: label }, { actor: 'reconciler', detail: { reconciled: true } });
-            if (r) report.repaired.push({ removalId: rec.id, from: state, to: label, why: 'restore never moved the file; reverted' });
+            // Revert ONLY to the state the item was in before the restore began (recorded on the `restoring` event) — never
+            // to whatever label the file's folder suggests, which could otherwise forge an approval.
+            const evs = await this.store.events(rec.id);
+            const began = [...evs].reverse().find((e) => e.toState === 'restoring');
+            const prior = (began?.detail as { from?: string } | undefined)?.from;
+            if (prior && isLabel(prior)) {
+              const r = await this.store.transition(rec.id, ['restoring'], { to: prior }, { actor: 'reconciler', detail: { reconciled: true } });
+              if (r) report.repaired.push({ removalId: rec.id, from: state, to: prior, why: 'restore never moved the file; reverted to its pre-restore state' });
+            } else report.unresolved.push({ removalId: rec.id, state, kind: 'inconsistent', why: 'restore interrupted and its prior state is unknown' });
           } else report.unresolved.push({ removalId: rec.id, state, kind: 'inconsistent', why: 'file is in an unexpected location' });
         }
       } catch (err) {
