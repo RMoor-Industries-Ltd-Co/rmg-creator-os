@@ -32,6 +32,8 @@ export class FakeDrive implements RemovalDrive {
   moveIsSilentNoop = false; // provider says OK but nothing moved (the ambiguous case)
   failMetadataFor = new Set<string>();
   failListFolder = false;
+  throwAfterMove = false; // the provider MOVES the file, then answers with an error (timeout / 5xx after the effect)
+  afterMove: (() => void) | null = null; // test hook: runs right after a real move (e.g. to make metadata unreadable or race a CAS)
   listOverride: Array<{ id: string; name: string; mimeType: string }> | null = null;
 
   constructor() {
@@ -72,6 +74,8 @@ export class FakeDrive implements RemovalDrive {
     const f = this.files.get(id);
     if (!f) throw new Error('Drive move failed (404)');
     f.meta.parents = [...f.meta.parents.filter((p) => !opts.removeParents.includes(p)), opts.addParent];
+    this.afterMove?.();
+    if (this.throwAfterMove) throw new Error('Drive 503 after the move was applied');
   }
   async listFolder(folderId: string) {
     this.calls.push({ op: 'listFolder', args: folderId });

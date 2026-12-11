@@ -74,6 +74,10 @@ services:
       GDRIVE_BROLL_FOLDER_ID: ${GDRIVE_BROLL_FOLDER_ID:-}
       GDRIVE_PROMPTS_FOLDER_ID: ${GDRIVE_PROMPTS_FOLDER_ID:-}
       GDRIVE_PERSONA_PROMPTS_FOLDER_ID: ${GDRIVE_PERSONA_PROMPTS_FOLDER_ID:-}
+      GDRIVE_LIBRARY_FOLDER_ID: ${GDRIVE_LIBRARY_FOLDER_ID:-}
+      GDRIVE_SCRIPTS_FOLDER_ID: ${GDRIVE_SCRIPTS_FOLDER_ID:-}
+      GDRIVE_YOUTUBE_FOLDER_ID: ${GDRIVE_YOUTUBE_FOLDER_ID:-}
+      REMOVAL_ALLOWED_ORIGINS: ${REMOVAL_ALLOWED_ORIGINS:-}
       # Recoverable removal (issue #91). All optional; with the three TRASH folder ids unset, "remove" is DETACH-ONLY
       # (nothing is moved, nothing is deleted). Names only — values live in Doppler.
       GDRIVE_TRASH_FOLDER_ID: ${GDRIVE_TRASH_FOLDER_ID:-}

@@ -23,6 +23,8 @@ export interface RemovalConfig {
   protectedFolderIds: ReadonlySet<string>;
   /** Transient states older than this are candidates for reconciliation. */
   stuckAfterSeconds: number;
+  /** Misconfigurations found at load (each one makes removal MORE conservative, never less). Logged at startup. */
+  problems?: string[];
 }
 
 const csv = (v: string | undefined): string[] => (v ?? '').split(',').map((s) => s.trim()).filter(Boolean);
@@ -36,7 +38,10 @@ export function loadRemovalConfig(env: Record<string, string | undefined>): Remo
   const approved = one(env.GDRIVE_TRASH_APPROVED_FOLDER_ID);
   const hold = one(env.GDRIVE_TRASH_HOLD_FOLDER_ID);
   const owned = new Set<string>(
-    [env.GDRIVE_VIDEO_FOLDER_ID, env.GDRIVE_AUDIO_FOLDER_ID, env.GDRIVE_IMAGE_FOLDER_ID, env.GDRIVE_BROLL_FOLDER_ID]
+    // The shared B-roll LIBRARY folder (GDRIVE_BROLL_FOLDER_ID) is deliberately NOT owned by default: library clips are
+    // referenced by id from other productions, so they are detach-only unless an operator adds the folder to
+    // GDRIVE_OWNED_FOLDER_IDS on purpose.
+    [env.GDRIVE_VIDEO_FOLDER_ID, env.GDRIVE_AUDIO_FOLDER_ID, env.GDRIVE_IMAGE_FOLDER_ID]
       .map(one)
       .filter((x): x is string => x !== null)
       .concat(csv(env.GDRIVE_OWNED_FOLDER_IDS))
@@ -49,9 +54,20 @@ export function loadRemovalConfig(env: Record<string, string | undefined>): Remo
   );
   // A folder that is both owned and protected is protected (never moved): protection always wins.
   for (const p of prot) owned.delete(p);
-  const trash =
-    pending && approved && hold && new Set([pending, approved, hold]).size === 3
-      ? { rootId: one(env.GDRIVE_TRASH_FOLDER_ID), pendingId: pending, approvedId: approved, holdId: hold }
-      : null;
-  return { trash, ownedFolderIds: owned, protectedFolderIds: prot, stuckAfterSeconds: 300 };
+  const root = one(env.GDRIVE_TRASH_FOLDER_ID);
+  const problems: string[] = [];
+  let trash: TrashFolders | null = null;
+  if (pending && approved && hold) {
+    const ids = [pending, approved, hold];
+    if (new Set(ids).size !== 3) problems.push('the three managed-trash folder ids are not distinct');
+    // The trash folders must be disjoint from every folder removal treats as owned/protected/root, otherwise a "trashed"
+    // file could be indistinguishable from a live one (or a protected file could look like trash).
+    const overlap = [...ids, ...(root ? [root] : [])].filter((id) => owned.has(id) || prot.has(id));
+    if (overlap.length) problems.push('a managed-trash folder id is also configured as an owned or protected folder');
+    if (root && ids.includes(root)) problems.push('the trash root id equals one of the three label folders');
+    if (!problems.length) trash = { rootId: root, pendingId: pending, approvedId: approved, holdId: hold };
+  } else if (pending || approved || hold) {
+    problems.push('managed trash is partially configured (all three label folders are required)');
+  }
+  return { trash, ownedFolderIds: owned, protectedFolderIds: prot, stuckAfterSeconds: 300, problems };
 }

@@ -279,6 +279,21 @@ d('recoverable removal — PostgreSQL store (migration 0025)', () => {
       expect(again.record.id).toBe(id); // still the one active removal: no new removal can be started for it
     });
 
+    it('the DATABASE refuses to mint, undo or orphan an acknowledgement (raw SQL included)', async () => {
+      // never approved: a raw UPDATE cannot jump to purge_acknowledged
+      const subject = await seedAsset();
+      const { record } = await store.claim(claim(subject));
+      await expect(pool.query(`update removal_ledger set state='purge_acknowledged' where id=$1`, [record.id])).rejects.toThrow(/only an item approved for purge/);
+      // approved: even then, an ack row is required by the other trigger, and a bare ack insert needs the ledger state first
+      const { id } = await approvedRemoval();
+      await expect(pool.query(`insert into removal_purge_acks (removal_id, actor, reason, absence_evidence) values ($1,'x','r','{}')`, [id])).rejects.toThrow(/requires the ledger row/);
+      await store.acknowledgePurge(id, ackInput());
+      // terminal: cannot be moved back out
+      await expect(pool.query(`update removal_ledger set state='approved_for_purge' where id=$1`, [id])).rejects.toThrow(/terminal/);
+      // an ack for a ledger row that does not exist is rejected by the foreign key
+      await expect(pool.query(`insert into removal_purge_acks (removal_id, actor, reason, absence_evidence) values ('no-such-removal','x','r','{}')`)).rejects.toThrow(/foreign key|requires the ledger row/i);
+    });
+
     it('reclaimed(): reported bytes win, the ledger snapshot is the fallback, unknown sizes are flagged', async () => {
       const before = await store.reclaimed();
       const a = await approvedRemoval(100); await store.acknowledgePurge(a.id, ackInput({ reclaimedBytesReported: 7 }));

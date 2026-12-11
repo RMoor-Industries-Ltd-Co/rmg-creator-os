@@ -216,7 +216,7 @@ describe('failures are never reported as success', () => {
     const r = await svc.remove('asset', 'a1', ACTOR);
     drive.failMetadataFor.add('file-a1');
     const e = await errOf(svc.restore(r.removal.id, ACTOR));
-    expect(e.code).toBe('file_missing');
+    expect(e.code).toBe('provider_unavailable'); // an ERROR is not "the file is gone"
     expect((await store.get(r.removal.id))!.state).toBe('pending_review'); // reverted, still recoverable
   });
 });
@@ -343,7 +343,7 @@ describe('review: Pending Review / Approved for Purge / Recovery Hold are LABELS
 
   it('moves the file between the three managed folders and follows the allowed edges only', async () => {
     const id = await trashed();
-    expect((await svc.review(id, 'approved_for_purge', ACTOR)).state).toBe('approved_for_purge');
+    expect((await svc.review(id, 'approved_for_purge', ACTOR, { founderAuthorized: true })).state).toBe('approved_for_purge');
     expect(drive.parentsOf('file-a1')).toEqual([FOLDERS.approved]);
     expect((await svc.review(id, 'recovery_hold', ACTOR)).state).toBe('recovery_hold');
     expect(drive.parentsOf('file-a1')).toEqual([FOLDERS.hold]);
@@ -354,9 +354,9 @@ describe('review: Pending Review / Approved for Purge / Recovery Hold are LABELS
 
   it('is idempotent and never changes bytes; an item in approved_for_purge is still fully restorable', async () => {
     const id = await trashed();
-    await svc.review(id, 'approved_for_purge', ACTOR);
+    await svc.review(id, 'approved_for_purge', ACTOR, { founderAuthorized: true });
     const n = drive.callsTo('moveFile').length;
-    await svc.review(id, 'approved_for_purge', ACTOR);
+    await svc.review(id, 'approved_for_purge', ACTOR, { founderAuthorized: true });
     expect(drive.callsTo('moveFile')).toHaveLength(n);
     expect((await svc.restore(id, ACTOR)).state).toBe('restored');
     expect(drive.parentsOf('file-a1')).toEqual([FOLDERS.owned]);
@@ -389,7 +389,7 @@ describe('inventory and recoverable storage reporting', () => {
       await svc.remove('asset', `a${i}`, ACTOR);
     }
     const id2 = [...store.ledger.values()].find((r) => r.subjectId === 'a2')!.id;
-    await svc.review(id2, 'approved_for_purge', ACTOR);
+    await svc.review(id2, 'approved_for_purge', ACTOR, { founderAuthorized: true });
     const u = await svc.usage();
     expect(u.recoverable).toEqual({ items: 3, bytes: 3500, itemsWithUnknownSize: 1 });
     expect(u.byState.pending_review).toMatchObject({ count: 2, totalBytes: 1000 });
@@ -442,7 +442,7 @@ describe('storage verification is read-only', () => {
     setup(makeConfig({ trash: null }));
     const rep = await svc.storageCheck();
     expect(rep.configured).toBe(false);
-    expect(rep.wouldProvision.join('\n')).toMatch(/Pending Review[\s\S]*Approved for Purge[\s\S]*Recovery Hold/);
+    expect(rep.wouldProvision.join('\n')).toMatch(/01_PENDING_REVIEW[\s\S]*02_APPROVED_FOR_PURGE[\s\S]*03_RECOVERY_HOLD/);
     expect(drive.calls).toHaveLength(0);
   });
 

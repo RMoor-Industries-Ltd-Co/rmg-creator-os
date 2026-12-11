@@ -212,6 +212,38 @@ describe('Founder-only: acknowledging a purge a human already performed (records
   });
 });
 
+describe('browser CSRF defence on state-changing removal routes', () => {
+  const FOUNDER = 'rahm@rmasters.group';
+  it('a foreign Origin, an opaque Origin or Sec-Fetch-Site: cross-site is refused BEFORE authorization — even with a perfect session and step-up', async () => {
+    for (const h of [{ origin: 'https://evil.example' }, { origin: 'https://sibling.rmasters.group' }, { origin: 'null' }, { 'sec-fetch-site': 'cross-site' }, { 'sec-fetch-site': 'same-site' }]) {
+      const r = await app.inject({ method: 'DELETE', url: '/assets/a1', headers: as('editor@rmg.test', { host: 'rmg-creator-os.rmasters.group', ...h }) });
+      expect([r.statusCode, r.json().code]).toEqual([403, 'origin_not_allowed']);
+    }
+    expect((await store.get('rm-1'))).toBeNull(); // nothing happened
+    expect(drive.callsTo('moveFile')).toHaveLength(0);
+  });
+  it('same-origin browser requests and header-less (non-browser) clients are allowed; reads are never blocked', async () => {
+    const ok = await app.inject({ method: 'DELETE', url: '/assets/a1', headers: as('editor@rmg.test', { host: 'rmg-creator-os.rmasters.group', origin: 'https://rmg-creator-os.rmasters.group', 'sec-fetch-site': 'same-origin' }) });
+    expect(ok.statusCode).toBe(200);
+    const read = await app.inject({ method: 'GET', url: '/admin/trash', headers: as('editor@rmg.test', { origin: 'https://evil.example' }) });
+    expect(read.statusCode).toBe(200);
+  });
+  it('Founder actions are covered too', async () => {
+    await app.inject({ method: 'DELETE', url: '/assets/a1', headers: as('editor@rmg.test') });
+    const r = await app.inject({ method: 'POST', url: '/admin/trash/rm-1/approve-for-purge', headers: as(FOUNDER, { cookie: freshStepUp(FOUNDER), origin: 'https://evil.example' }) });
+    expect([r.statusCode, r.json().code]).toEqual([403, 'origin_not_allowed']);
+    expect((await store.get('rm-1'))!.state).toBe('pending_review');
+  });
+  it('an editor cannot withdraw a Founder approval through /release, and a malformed state filter is not a 500', async () => {
+    await app.inject({ method: 'DELETE', url: '/assets/a1', headers: as('editor@rmg.test') });
+    await app.inject({ method: 'POST', url: '/admin/trash/rm-1/approve-for-purge', headers: as(FOUNDER, { cookie: freshStepUp(FOUNDER) }) });
+    const rel = await app.inject({ method: 'POST', url: '/admin/trash/rm-1/release', headers: as('editor@rmg.test') });
+    expect([rel.statusCode, rel.json().code]).toEqual([403, 'founder_required']);
+    expect((await store.get('rm-1'))!.state).toBe('approved_for_purge');
+    expect((await app.inject({ method: 'GET', url: '/admin/trash?state=a&state=b&limit=abc', headers: as('editor@rmg.test') })).statusCode).toBe(200);
+  });
+});
+
 describe('there is NO route that deletes, purges or expires anything', () => {
   it.each([
     ['DELETE', '/admin/trash/rm-1'],

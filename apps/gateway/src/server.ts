@@ -1660,7 +1660,7 @@ app.patch<{ Params: { id: string }; Body: { label?: string } }>('/videos/:id/lab
   const [row] = await db
     .update(tables.videos)
     .set({ label: label || null, updatedAt: new Date() })
-    .where(eq(tables.videos.id, request.params.id))
+    .where(and(eq(tables.videos.id, request.params.id), isNull(tables.videos.removalId)))
     .returning();
   if (!row) return reply.code(404).send({ error: 'video not found' });
   return row;
@@ -1843,7 +1843,7 @@ async function saveBrollToLibrary(v: VideoRecord): Promise<VideoRecord> {
 
 // Tag a video (stored in config + written to the Drive file description for search).
 app.patch<{ Params: { id: string }; Body: { tags?: string[] } }>('/videos/:id/tags', async (request, reply) => {
-  const [row] = await db.select().from(tables.videos).where(eq(tables.videos.id, request.params.id));
+  const [row] = await db.select().from(tables.videos).where(and(eq(tables.videos.id, request.params.id), isNull(tables.videos.removalId)));
   if (!row) return reply.code(404).send({ error: 'video not found' });
   const tags = (request.body?.tags ?? []).map((t) => t.trim()).filter(Boolean).slice(0, 20);
   if (drive && row.driveFileId) {
@@ -1860,7 +1860,7 @@ app.patch<{ Params: { id: string }; Body: { tags?: string[] } }>('/videos/:id/ta
 // Save one b-roll clip to the Drive library (button on each clip).
 app.post<{ Params: { id: string } }>('/videos/:id/save-to-drive', async (request, reply) => {
   if (!drive || !GDRIVE_BROLL_FOLDER_ID) return reply.code(503).send({ error: 'B-roll library not configured' });
-  const [row] = await db.select().from(tables.videos).where(eq(tables.videos.id, request.params.id));
+  const [row] = await db.select().from(tables.videos).where(and(eq(tables.videos.id, request.params.id), isNull(tables.videos.removalId)));
   if (!row) return reply.code(404).send({ error: 'video not found' });
   try {
     return await saveBrollToLibrary(row);
@@ -1889,7 +1889,8 @@ app.post<{ Params: { id: string } }>('/productions/:id/archive', async (request,
     const aroll = vids.filter((v) => v.source === 'heygen' && (v.config as { aroll?: boolean })?.aroll && v.status === 'completed').sort((a, b) => (b.approved ? 1 : 0) - (a.approved ? 1 : 0))[0];
     const final = vids.filter((v) => v.source === 'final' && v.status === 'completed').sort((a, b) => +new Date(b.updatedAt) - +new Date(a.updatedAt))[0];
     const audioAssets = await db.select().from(tables.assets).where(and(eq(tables.assets.productionId, p.id), eq(tables.assets.kind, 'audio'), isNull(tables.assets.removalId)));
-    const voice = audioAssets.sort((a, b) => +new Date(b.createdAt) - +new Date(a.createdAt))[0];
+    // An ATTACHED asset is a pointer to a library original: archiving must never rename or re-parent it.
+    const voice = audioAssets.filter((a) => a.origin !== 'attached').sort((a, b) => +new Date(b.createdAt) - +new Date(a.createdAt))[0];
 
     const out: Record<string, unknown> = { folder: `https://drive.google.com/drive/folders/${folderId}` };
 
@@ -2239,7 +2240,7 @@ app.post<{ Params: { id: string }; Body: { query?: string; orientation?: 'portra
 
 // Approve a render — locks it in (one approved per production+source) and advances.
 app.post<{ Params: { id: string } }>('/videos/:id/approve', async (request, reply) => {
-  const [row] = await db.select().from(tables.videos).where(eq(tables.videos.id, request.params.id));
+  const [row] = await db.select().from(tables.videos).where(and(eq(tables.videos.id, request.params.id), isNull(tables.videos.removalId)));
   if (!row) return reply.code(404).send({ error: 'video not found' });
   if (row.status !== 'completed') {
     return reply.code(400).send({ error: `cannot approve a ${row.status} render` });
@@ -2898,6 +2899,7 @@ const removalService = new RemovalService({
   log: (msg, extra) => app.log.warn(extra ?? {}, msg)
 });
 app.log.info({ managedTrashConfigured: REMOVAL_CONFIG.trash !== null }, 'recoverable removal ready (detach-only until managed trash is configured)');
+for (const problem of REMOVAL_CONFIG.problems ?? []) app.log.warn({ problem }, 'removal configuration problem: managed trash disabled (removal stays detach-only)');
 registerRemovalRoutes(app, {
   service: removalService,
   sessionEmail: (request) => {
@@ -2907,7 +2909,8 @@ registerRemovalRoutes(app, {
     return un?.valid && un.value ? un.value : undefined;
   },
   founderPrincipals: FOUNDER_PRINCIPALS,
-  stepUp: { secret: STEP_UP_COOKIE_SECRET, maxAgeSeconds: STEP_UP_MAX_AGE_SECONDS, configured: STEP_UP_CONFIGURED }
+  stepUp: { secret: STEP_UP_COOKIE_SECRET, maxAgeSeconds: STEP_UP_MAX_AGE_SECONDS, configured: STEP_UP_CONFIGURED },
+  allowedOrigins: new Set((process.env.REMOVAL_ALLOWED_ORIGINS ?? '').split(',').map((s) => s.trim()).filter(Boolean))
 });
 
 

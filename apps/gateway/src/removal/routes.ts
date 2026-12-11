@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { RemovalState, RemovalSubjectType } from '@rmg-creator-os/db';
-import { authorizeRemovalAction, type RemovalAction } from './authz.js';
+import { authorizeRemovalAction, FOUNDER_ACTIONS, type RemovalAction } from './authz.js';
 import { RemovalError, type RemovalService, type TrashLabel } from './service.js';
 import { verifyStepUpCookie, STEP_UP_COOKIE, type StepUpVerification } from '../stepup.js';
 
@@ -10,6 +10,13 @@ import { verifyStepUpCookie, STEP_UP_COOKIE, type StepUpVerification } from '../
  * There is NO route that deletes, purges or expires anything — by design, not by omission. Permanent deletion is a
  * manual, Founder-authorized storage decision made outside this system. All routes sit behind the human session guard.
  */
+/** Garbage in (`abc`, negatives, huge) never reaches the store as NaN: it falls back to the store's own default / cap. */
+const parseLimit = (v: string | undefined): number | undefined => {
+  if (v === undefined || v === '') return undefined;
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? Math.min(Math.floor(n), 500) : undefined;
+};
+
 export interface RemovalRouteDeps {
   service: RemovalService;
   /** Validated session email for this request (the onRequest guard already rejected everything else). */
@@ -17,12 +24,40 @@ export interface RemovalRouteDeps {
   founderPrincipals: Map<string, string>;
   stepUp: { secret: string; maxAgeSeconds: number; configured: boolean };
   now?: () => number;
+  /** Extra browser origins allowed to make state-changing requests (e.g. a dev dashboard). The request's own host is always allowed. */
+  allowedOrigins?: ReadonlySet<string>;
 }
 
 export function registerRemovalRoutes(app: FastifyInstance, deps: RemovalRouteDeps): void {
   const nowSeconds = () => Math.floor((deps.now ?? Date.now)() / 1000);
 
+  /**
+   * Browser CSRF defence for STATE-CHANGING requests. The API shares a cookie jar with sibling subdomains and CORS reflects
+   * origins, so SameSite alone is not enough: a request that declares a foreign Origin (or Sec-Fetch-Site: cross-site) is
+   * refused before authorization. Non-browser clients send neither header and still need the session cookie.
+   */
+  function originAllowed(request: FastifyRequest): boolean {
+    if (request.method === 'GET' || request.method === 'HEAD' || request.method === 'OPTIONS') return true;
+    const origin = request.headers.origin;
+    const fetchSite = request.headers['sec-fetch-site'];
+    if (typeof origin === 'string' && origin !== '' && origin !== 'null') {
+      if (deps.allowedOrigins?.has(origin)) return true;
+      const host = (request.headers['x-forwarded-host'] ?? request.headers.host) as string | undefined;
+      try {
+        return !!host && new URL(origin).host === host.split(',')[0]!.trim();
+      } catch {
+        return false;
+      }
+    }
+    if (origin === 'null') return false;
+    return !(fetchSite === 'cross-site' || fetchSite === 'same-site');
+  }
+
   function authorize(action: RemovalAction, request: FastifyRequest, reply: FastifyReply) {
+    if (!originAllowed(request)) {
+      void reply.code(403).send({ error: 'cross-origin request refused', code: 'origin_not_allowed' });
+      return null;
+    }
     const email = deps.sessionEmail(request);
     let stepUp: StepUpVerification | null = null;
     if (action === 'approve_purge' || action === 'revoke_purge' || action === 'acknowledge_purge') {
@@ -58,7 +93,7 @@ export function registerRemovalRoutes(app: FastifyInstance, deps: RemovalRouteDe
     try {
       const res = await deps.service.remove(type, request.params.id, { email: a.actor, principal: a.principal }, reasonOf(request));
       // Same `ok` shape the dashboard already expects, plus what actually happened.
-      return { ok: true, removalId: res.removal.id, outcome: res.outcome, state: res.removal.state, recoverable: true, idempotent: res.idempotent };
+      return { ok: true, removalId: res.removal.id, outcome: res.outcome, state: res.removal.state, recoverable: res.recoverable, idempotent: res.idempotent };
     } catch (err) {
       return fail(reply, err);
     }
@@ -69,14 +104,14 @@ export function registerRemovalRoutes(app: FastifyInstance, deps: RemovalRouteDe
   app.delete<{ Params: { id: string } }>('/videos/:id', remove('video'));
 
   // ── review, restore, reports ─────────────────────────────────────────────────────────────────────────────────
-  app.get<{ Querystring: { state?: string; subject?: string; limit?: string; cursor?: string } }>('/admin/trash', async (request, reply) => {
+  app.get<{ Querystring: { state?: string | string[]; subject?: string; limit?: string; cursor?: string } }>('/admin/trash', async (request, reply) => {
     if (!authorize('inventory', request, reply)) return reply;
     const q = request.query;
     try {
       return await deps.service.inventory({
-        states: q.state ? (q.state.split(',').map((s) => s.trim()).filter(Boolean) as RemovalState[]) : undefined,
+        states: q.state ? ((Array.isArray(q.state) ? q.state.join(',') : q.state).split(',').map((s) => s.trim()).filter(Boolean) as RemovalState[]) : undefined,
         subjectType: q.subject === 'asset' || q.subject === 'video' ? q.subject : undefined,
-        limit: q.limit ? Number(q.limit) : undefined,
+        limit: parseLimit(q.limit),
         cursor: q.cursor
       });
     } catch (err) {
@@ -137,7 +172,7 @@ export function registerRemovalRoutes(app: FastifyInstance, deps: RemovalRouteDe
       const a = authorize(action, request, reply);
       if (!a) return reply;
       try {
-        const rec = await deps.service.review(request.params.id, to, { email: a.actor });
+        const rec = await deps.service.review(request.params.id, to, { email: a.actor }, { founderAuthorized: FOUNDER_ACTIONS.has(action) });
         return { ok: true, removalId: rec.id, state: rec.state, purged: false };
       } catch (err) {
         return fail(reply, err);
@@ -163,7 +198,7 @@ export function registerRemovalRoutes(app: FastifyInstance, deps: RemovalRouteDe
   app.get<{ Querystring: { limit?: string } }>('/admin/trash/reclaimed', async (request, reply) => {
     if (!authorize('inventory', request, reply)) return reply;
     try {
-      return { acknowledgements: await deps.service.reclaimedList(request.query.limit ? Number(request.query.limit) : undefined) };
+      return { acknowledgements: await deps.service.reclaimedList(parseLimit(request.query.limit)) };
     } catch (err) {
       return fail(reply, err);
     }

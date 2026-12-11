@@ -153,7 +153,7 @@ d('recoverable removal — service + PostgreSQL', () => {
     const svc = mk();
     const { id } = await seed('generated');
     const r = await svc.remove('asset', id, ACTOR);
-    await svc.review(r.removal.id, 'approved_for_purge', { email: 'rahm@rmasters.group' });
+    await svc.review(r.removal.id, 'approved_for_purge', { email: 'rahm@rmasters.group' }, { founderAuthorized: true });
     const u = await svc.usage();
     expect(u.approvedForPurge.items).toBeGreaterThanOrEqual(1);
     expect(u.permanentPurge).toBe('manual-founder-only');
@@ -166,7 +166,7 @@ d('recoverable removal — service + PostgreSQL', () => {
       const svc = mk();
       const { id, file } = await seed('generated');
       const r = await svc.remove('asset', id, ACTOR);
-      await svc.review(r.removal.id, 'approved_for_purge', FOUNDER);
+      await svc.review(r.removal.id, 'approved_for_purge', FOUNDER, { founderAuthorized: true });
       return { svc, id, file, rid: r.removal.id };
     }
 
@@ -213,6 +213,46 @@ d('recoverable removal — service + PostgreSQL', () => {
       expect(((await svc.acknowledgePurge(rid, FOUNDER, { reason: 'x' }).catch((x) => x)) as RemovalError).status).toBe(500);
       expect((await real.get(rid))!.state).toBe('approved_for_purge');
       expect((await svc.acknowledgePurge(rid, FOUNDER, { reason: 'x' })).idempotent).toBe(false);
+    });
+  });
+
+  describe('review-finding regressions over real Postgres', () => {
+    it('a production\'s CURRENT voice take and a post\'s cover image BLOCK removal (real dependency queries)', async () => {
+      const svc = mk();
+      const take = await seed('generated');
+      await db.update(tables.productions).set({ voiceTakeAssetIdV2: take.id }).where(eq(tables.productions.id, take.production));
+      const e = (await svc.remove('asset', take.id, ACTOR).catch((x) => x)) as RemovalError;
+      expect([e.status, e.code]).toEqual([409, 'active_dependency']);
+      expect(e.extra.dependents).toEqual([expect.objectContaining({ kind: 'production_voice_take' })]);
+      const cover = await seed('generated');
+      await db.insert(tables.posts).values({ id: uid('post'), productionId: cover.production, brand: 'COM', platform: 'tiktok', coverAssetId: cover.id } as never);
+      expect(((await svc.remove('asset', cover.id, ACTOR).catch((x) => x)) as RemovalError).extra.dependents).toEqual([expect.objectContaining({ kind: 'post_cover' })]);
+      expect(drive.callsTo('moveFile')).toHaveLength(0);
+    });
+
+    it('a DETACHED (restorable) sibling still counts as sharing: the second removal cannot move the bytes out from under it', async () => {
+      const svc = mk();
+      const a = await seed('generated');
+      const production = uid('prod');
+      await db.insert(tables.productions).values({ id: production, brand: 'COM', topic: 't', title: 't' } as never);
+      const bId = uid('asset');
+      await db.insert(tables.assets).values({ id: bId, productionId: production, kind: 'audio', role: 'generated', fileName: 'voice.mp3', mimeType: 'audio/mpeg', driveFileId: a.file, origin: 'generated' } as never);
+      const first = await svc.remove('asset', a.id, ACTOR); // shared with B => detach
+      expect(first.removal.outcome).toBe('detach');
+      const second = await svc.remove('asset', bId, ACTOR); // A is only DETACHED (restorable), still references the file => detach again
+      expect(second.removal.outcome).toBe('detach');
+      expect(drive.callsTo('moveFile')).toHaveLength(0);
+      expect(drive.parentsOf(a.file)).toEqual([FOLDERS.owned]);
+      expect((await svc.restore(first.removal.id, ACTOR)).state).toBe('restored'); // and A's restore is truthful: the file is where it was
+    });
+
+    it('a crash between the claim and the move is closed by reconcile and the subject can be removed again', async () => {
+      const svc = mk();
+      const { id } = await seed('generated');
+      const subject = (await real.loadSubject('asset', id))!;
+      await real.claim({ id: uid('rm'), subject, outcome: 'trash', state: 'requested', reason: 'r', reasonCode: 'production_owned', actor: 'a', dependents: [] });
+      expect((await svc.reconcile()).repaired).toEqual(expect.arrayContaining([expect.objectContaining({ from: 'requested', to: 'failed' })]));
+      expect((await svc.remove('asset', id, ACTOR)).removal.state).toBe('pending_review');
     });
   });
 });

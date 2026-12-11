@@ -108,9 +108,14 @@ The system never deletes. A human does, and the system then *records that fact*.
    | `400 reason_required` / `invalid_reclaimed_bytes` | fix the request |
 5. Reconcile (`POST /admin/trash/reconcile`) classifies anything it cannot explain under `unresolved`:
    * `awaiting_purge_acknowledgement` — approved item whose file is gone: acknowledge it (step 4).
+   * `inconsistent` — the file is not where the ledger says: in two folders at once, outside managed trash, in the storage provider's own (auto-expiring) trash, in the approved-for-purge folder **without** a Founder approval, or the provider could not be read. Reconcile **never** promotes anything to *approved for purge* from a folder position — only a Founder action does — and never acts on a provider read error. Fix the cause (move the file back, restore it from the provider's trash) and re-run.
    * `unexpected_missing` — a file missing from any *other* trashed state: **not a purge**. Investigate (`GET /admin/trash/$ID`, Drive activity/versions). It stays unresolved until a human resolves it; it cannot be acknowledged.
 6. **Reclamation reporting.** `GET /admin/trash/usage` → `reclaimed {items, bytes, itemsWithUnknownSize}`; `GET /admin/trash/reclaimed?limit=` lists every acknowledgement
    (who, when, why, reported bytes, size snapshot, reference). Reported bytes win over the recorded size snapshot.
+
+**Reading the acknowledgement's evidence.** Drive answers "not found" both when a file was deleted and when this application's credential can no longer see it. The record therefore states *"not visible to the application credential"* and rests on the Founder's console deletion; put the console reference in `reference`.
+
+**Authoritative list of what is approved for purge** is the API (`GET /admin/trash?state=approved_for_purge`), not the contents of the Drive folder: a file dragged into that folder by hand is flagged `inconsistent` and is not approved.
 
 ## 7. Legacy rows
 
@@ -125,6 +130,7 @@ There is **no bulk ownership backfill**, by decision. A human may, for specific 
 `restore_collision` / `original_location_missing` / `file_missing` / `restore_metadata_missing` / `not_restorable` /
 `restore_in_progress` / `transition_not_allowed` / `not_in_trash` 409 · `trash_not_configured` 503 ·
 `purge_not_approved` / `file_still_present` / `file_in_provider_trash` 409 · `absence_not_verified` 502 · `storage_unavailable` 503 · `reason_required` / `invalid_reclaimed_bytes` 400 ·
+`provider_unavailable` 502 (a storage read failed — nothing was changed; retry) · `concurrent_change` 409 · `origin_not_allowed` 403 (browser request from a foreign origin; allow extra origins with `REMOVAL_ALLOWED_ORIGINS`) ·
 `founder_required` / `step_up_required` 403 · `session_required` 401 · `removal_protection_unverified` 503 (attach).
 
 ## 9. Other destructive paths inspected (issue #91)

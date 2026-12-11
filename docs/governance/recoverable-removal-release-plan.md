@@ -32,7 +32,9 @@ request therefore asks for exactly that, once, explicitly.
    (bytes untouched); the response says `outcome: "detach"`. Storage is therefore **not reclaimed** until provisioning + manual purge.
 2. Attaching authoritative library originals is allowed **only** when removal protection verifies (client has no delete + ledger reachable); otherwise 503 `removal_protection_unverified`.
 3. Removed rows disappear from lists (tombstoned), they are not deleted; restore via `POST /admin/trash/:id/restore`.
-4. New env names (empty defaults) are passed through by `infra/control-server/docker-compose.yml`; **no new secret is required** and no Doppler change is needed to deploy.
+4. New env names (empty defaults) are passed through by `infra/control-server/docker-compose.yml` — the trash/owned/protected folder ids, the previously unforwarded `GDRIVE_LIBRARY_FOLDER_ID` / `GDRIVE_SCRIPTS_FOLDER_ID` / `GDRIVE_YOUTUBE_FOLDER_ID` (so the protected set is no longer silently empty in production), and `REMOVAL_ALLOWED_ORIGINS`. **No new secret is required** and no Doppler change is needed to deploy.
+5. The shared B-roll **library** folder (`GDRIVE_BROLL_FOLDER_ID`) is no longer treated as production-owned: library clips are referenced from other productions, so they are detach-only unless an operator opts the folder in via `GDRIVE_OWNED_FOLDER_IDS`.
+6. State-changing removal requests carrying a foreign `Origin` (or `Sec-Fetch-Site: cross-site|same-site`) are refused with `origin_not_allowed`. The dashboard and API share one origin in production, so nothing changes for operators.
 
 ## 4. Rollback plan
 

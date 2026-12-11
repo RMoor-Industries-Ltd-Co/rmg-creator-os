@@ -211,13 +211,21 @@ export function createDriveClient(cfg: DriveConfig): DriveClient {
     async listFolder(folderId) {
       const token = await getToken();
       const q = encodeURIComponent(`'${folderId}' in parents and trashed=false`);
-      const res = await fetch(
-        `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,mimeType,thumbnailLink)&supportsAllDrives=true&includeItemsFromAllDrives=true&pageSize=200`,
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
-      if (!res.ok) throw new Error(`Drive list failed (${res.status})`);
-      const j = (await res.json()) as { files?: Array<{ id: string; name: string; mimeType: string; thumbnailLink?: string }> };
-      return j.files ?? [];
+      // Follow nextPageToken: a truncated listing would make the restore-collision check and the purge-absence check blind.
+      const out: Array<{ id: string; name: string; mimeType: string; thumbnailLink?: string }> = [];
+      let pageToken = '';
+      for (let page = 0; page < 50; page++) {
+        const res = await fetch(
+          `https://www.googleapis.com/drive/v3/files?q=${q}&fields=nextPageToken,files(id,name,mimeType,thumbnailLink)&supportsAllDrives=true&includeItemsFromAllDrives=true&pageSize=200${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`,
+          { headers: { Authorization: `Bearer ${token}` } }
+        );
+        if (!res.ok) throw new Error(`Drive list failed (${res.status})`);
+        const j = (await res.json()) as { nextPageToken?: string; files?: Array<{ id: string; name: string; mimeType: string; thumbnailLink?: string }> };
+        out.push(...(j.files ?? []));
+        if (!j.nextPageToken) return out;
+        pageToken = j.nextPageToken;
+      }
+      throw new Error('Drive list failed (folder has too many entries to list safely)'); // never return a silently truncated listing
     },
 
     async readText(fileId, mimeType) {

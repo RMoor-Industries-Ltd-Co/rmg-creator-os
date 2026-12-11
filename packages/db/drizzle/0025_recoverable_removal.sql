@@ -111,6 +111,7 @@ CREATE TABLE IF NOT EXISTS "removal_purge_acks" (
   "reference" text,
   "absence_evidence" jsonb NOT NULL,
   CONSTRAINT "removal_purge_acks_removal_id_unique" UNIQUE ("removal_id"),
+  CONSTRAINT "removal_purge_acks_removal_fk" FOREIGN KEY ("removal_id") REFERENCES "removal_ledger" ("id"),
   CONSTRAINT "removal_purge_acks_reason_present" CHECK (length(btrim("reason")) > 0),
   CONSTRAINT "removal_purge_acks_bytes_nonneg" CHECK (("reclaimed_bytes_reported" IS NULL OR "reclaimed_bytes_reported" >= 0)
     AND ("size_bytes_snapshot" IS NULL OR "size_bytes_snapshot" >= 0))
@@ -128,4 +129,35 @@ CREATE TRIGGER removal_purge_acks_no_change BEFORE UPDATE OR DELETE ON "removal_
   FOR EACH ROW EXECUTE FUNCTION removal_purge_acks_immutable();--> statement-breakpoint
 DROP TRIGGER IF EXISTS removal_purge_acks_no_truncate ON "removal_purge_acks";--> statement-breakpoint
 CREATE TRIGGER removal_purge_acks_no_truncate BEFORE TRUNCATE ON "removal_purge_acks"
-  FOR EACH STATEMENT EXECUTE FUNCTION removal_purge_acks_immutable();
+  FOR EACH STATEMENT EXECUTE FUNCTION removal_purge_acks_immutable();--> statement-breakpoint
+
+-- `purge_acknowledged` is reachable ONLY from `approved_for_purge`, is terminal, and exists only alongside an acknowledgement
+-- row. Enforced by the database so that no code path (and no raw UPDATE) can mint or undo one.
+CREATE OR REPLACE FUNCTION removal_ledger_guard_states() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF OLD.state = 'purge_acknowledged' AND NEW.state IS DISTINCT FROM OLD.state THEN
+    RAISE EXCEPTION 'purge_acknowledged is terminal (a recorded human action cannot be undone)' USING ERRCODE = 'restrict_violation';
+  END IF;
+  IF NEW.state = 'purge_acknowledged' AND OLD.state IS DISTINCT FROM 'approved_for_purge' THEN
+    RAISE EXCEPTION 'only an item approved for purge can be acknowledged as purged' USING ERRCODE = 'restrict_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;--> statement-breakpoint
+
+DROP TRIGGER IF EXISTS removal_ledger_guard_states ON "removal_ledger";--> statement-breakpoint
+CREATE TRIGGER removal_ledger_guard_states BEFORE UPDATE ON "removal_ledger"
+  FOR EACH ROW EXECUTE FUNCTION removal_ledger_guard_states();--> statement-breakpoint
+
+CREATE OR REPLACE FUNCTION removal_purge_acks_require_state() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM removal_ledger WHERE id = NEW.removal_id AND state = 'purge_acknowledged') THEN
+    RAISE EXCEPTION 'an acknowledgement requires the ledger row to be purge_acknowledged in the same transaction' USING ERRCODE = 'restrict_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;--> statement-breakpoint
+
+DROP TRIGGER IF EXISTS removal_purge_acks_require_state ON "removal_purge_acks";--> statement-breakpoint
+CREATE TRIGGER removal_purge_acks_require_state BEFORE INSERT ON "removal_purge_acks"
+  FOR EACH ROW EXECUTE FUNCTION removal_purge_acks_require_state();

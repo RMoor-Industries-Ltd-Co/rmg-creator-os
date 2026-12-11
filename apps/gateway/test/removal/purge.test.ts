@@ -23,7 +23,7 @@ async function approved(id = 'a1', file = 'file-a1') {
   drive.addFile(file, 'voice.mp3', FOLDERS.owned, { sizeBytes: 5000 });
   store.addSubject({ type: 'asset', id, driveFileId: file, origin: 'generated', fileName: 'voice.mp3' });
   const rid = (await svc.remove('asset', id, ACTOR)).removal.id;
-  await svc.review(rid, 'approved_for_purge', FOUNDER);
+  await svc.review(rid, 'approved_for_purge', FOUNDER, { founderAuthorized: true });
   return { rid, file };
 }
 

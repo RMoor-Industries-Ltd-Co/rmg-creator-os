@@ -32,7 +32,8 @@ export class RemovalError extends Error {
 export interface RemovalResult {
   removal: LedgerRecord;
   outcome: 'trash' | 'detach';
-  recoverable: true;
+  /** True while the removal can still be undone. False once a human-performed purge has been acknowledged. */
+  recoverable: boolean;
   /** True when this call found the work already done / in flight instead of doing it. */
   idempotent: boolean;
 }
@@ -112,7 +113,14 @@ export class RemovalService {
 
     if (plan.kind === 'detach') {
       const claim = await this.store.claim({ id: this.newId(), subject, outcome: 'detach', state: 'detached', reason: why, reasonCode: plan.reasonCode, actor: actor.email, actorPrincipal: actor.principal, dependents: plan.dependents });
-      if (!claim.created) return this.asResult(claim.record, true);
+      if (!claim.created) {
+        // A retry that finds an unfinished detach (crash between the ledger write and the tombstone) completes it now.
+        if (claim.record.state === 'detached' && subject.removalId !== claim.record.id) {
+          const fin = await this.commit(() => this.store.commitRemoved(claim.record.id, ['detached'], { to: 'detached' }, { actor: actor.email, detail: { tombstoneCompleted: true } }), claim.record.id);
+          return this.asResult(fin ?? claim.record, !fin);
+        }
+        return this.asResult(claim.record, true);
+      }
       const done = await this.commit(() => this.store.commitRemoved(claim.record.id, ['detached'], { to: 'detached' }, { actor: actor.email, detail: { reasonCode: plan.reasonCode, bytesTouched: false } }), claim.record.id);
       return this.asResult(done ?? claim.record, !done);
     }
@@ -149,16 +157,13 @@ export class RemovalService {
     );
     if (!moving) return this.asResult((await this.store.get(rid))!, true);
 
-    try {
-      await this.drive.moveFile(meta.id, { addParent: trash.pendingId, removeParents: meta.parents });
-    } catch (err) {
-      await this.store.transition(rid, ['moving'], { to: 'failed', lastError: errText(err) }, { actor: actor.email, detail: { step: 'provider_move' } });
+    // The outcome is ALWAYS re-read: a move call that throws may still have moved the file (timeout, 5xx after the effect).
+    const outcome = await this.moveAndVerify(meta.id, trash.pendingId, meta.parents);
+    if (outcome === 'not_moved') {
+      await this.store.transition(rid, ['moving'], { to: 'failed', lastError: 'provider move failed; file verified unchanged' }, { actor: actor.email, detail: { step: 'provider_move' } });
       throw new RemovalError(502, 'move_failed', 'the file could not be moved; nothing was removed', { removalId: rid });
     }
-
-    // Verify the move actually happened before claiming success.
-    const after = await this.safeMeta(meta.id);
-    if (!after || !after.parents.includes(trash.pendingId) || after.parents.some((p) => meta.parents.includes(p))) {
+    if (outcome === 'unknown') {
       // Ambiguous: leave the record in 'moving' so reconciliation resolves it from the provider's truth. Never report success.
       throw new RemovalError(502, 'move_unverified', 'the move could not be verified; it will be reconciled', { removalId: rid, recoverable: true });
     }
@@ -192,27 +197,35 @@ export class RemovalService {
     const originals = rec.originalParentIds ?? [];
     if (!fileId || originals.length === 0) throw await revert(new RemovalError(409, 'restore_metadata_missing', 'no original location was recorded for this item'));
 
-    const meta = await this.safeMeta(fileId);
-    if (!meta) throw await revert(new RemovalError(409, 'file_missing', 'the file is no longer present in managed trash'));
+    const fp = await this.probe(fileId);
+    if (fp.kind === 'unknown') throw await revert(new RemovalError(502, 'provider_unavailable', 'the storage provider could not be read; nothing was changed — retry'));
+    if (fp.kind === 'absent') throw await revert(new RemovalError(409, 'file_missing', 'the file is no longer present in managed trash'));
+    const meta = fp.meta;
     const origin = originals[0]!;
     const alreadyBack = meta.parents.includes(origin) && meta.parents.length === 1;
+    // Only a file that is still in managed trash is restored by moving; anything else is not where the ledger says.
+    if (!alreadyBack && this.cfg.trash && !labelOfFolder(this.cfg.trash, meta.parents)) {
+      throw await revert(new RemovalError(409, 'not_in_trash', 'the file is no longer in managed trash (it was moved by hand); reconcile and investigate before restoring', { parents: meta.parents }));
+    }
 
     if (!alreadyBack) {
-      const parent = await this.safeMeta(origin);
-      if (!parent || parent.providerTrashed) throw await revert(new RemovalError(409, 'original_location_missing', 'the original folder no longer exists; restore it (or choose a new location) first'));
-      const siblings = await this.drive.listFolder(origin);
+      const pp = await this.probe(origin);
+      if (pp.kind === 'unknown') throw await revert(new RemovalError(502, 'provider_unavailable', 'the storage provider could not be read; nothing was changed — retry'));
+      if (pp.kind === 'absent' || pp.meta.providerTrashed) throw await revert(new RemovalError(409, 'original_location_missing', 'the original folder no longer exists; restore it (or choose a new location) first'));
+      let siblings: Awaited<ReturnType<RemovalDrive['listFolder']>>;
+      try {
+        siblings = await this.drive.listFolder(origin);
+      } catch {
+        throw await revert(new RemovalError(502, 'provider_unavailable', 'the original folder could not be listed; nothing was changed — retry'));
+      }
       const clash = siblings.filter((s) => s.name === meta.name && s.id !== fileId);
       if (clash.length > 0) {
         if (opts.onCollision !== 'rename') throw await revert(new RemovalError(409, 'restore_collision', 'a different file with the same name already exists at the original location', { collidingIds: clash.map((c) => c.id) }));
         await this.drive.updateFile(fileId, { name: renamed(meta.name, rec.id) });
       }
-      try {
-        await this.drive.moveFile(fileId, { addParent: origin, removeParents: meta.parents });
-      } catch {
-        throw await revert(new RemovalError(502, 'restore_move_failed', 'the file could not be moved back; it is still in managed trash'));
-      }
-      const back = await this.safeMeta(fileId);
-      if (!back || !back.parents.includes(origin)) throw new RemovalError(502, 'restore_unverified', 'the restore could not be verified; it will be reconciled', { removalId: rec.id, recoverable: true });
+      const moved = await this.moveAndVerify(fileId, origin, meta.parents);
+      if (moved === 'not_moved') throw await revert(new RemovalError(502, 'restore_move_failed', 'the file could not be moved back; it is still in managed trash'));
+      if (moved === 'unknown') throw new RemovalError(502, 'restore_unverified', 'the restore could not be verified; it will be reconciled', { removalId: rec.id, recoverable: true });
     }
 
     // Permissions: re-parenting never rewrites a file's own permissions, but inherited ones follow the parent. Compare, report, never change.
@@ -234,7 +247,7 @@ export class RemovalService {
   }
 
   // ── review: move between Pending Review / Approved for Purge / Recovery Hold (labels only — nothing is purged) ──
-  async review(removalId: string, to: TrashLabel, actor: { email: string }): Promise<LedgerRecord> {
+  async review(removalId: string, to: TrashLabel, actor: { email: string }, opts: { founderAuthorized?: boolean } = {}): Promise<LedgerRecord> {
     const trash = this.cfg.trash;
     if (!trash) throw new RemovalError(503, 'trash_not_configured', 'managed trash is not configured');
     const rec = await this.store.get(removalId);
@@ -243,22 +256,26 @@ export class RemovalService {
     if (!isLabel(rec.state)) throw new RemovalError(409, 'not_in_trash', `an item in state "${rec.state}" is not in managed trash`);
     const edge = REVIEW_EDGES.find((e) => e.from === rec.state && e.to === to);
     if (!edge) throw new RemovalError(409, 'transition_not_allowed', `cannot move from ${rec.state} to ${to}`);
+    // The Founder edges are enforced HERE, not only at the route: approving — or withdrawing an approval — is a Founder decision.
+    if (edge.founder && !opts.founderAuthorized) throw new RemovalError(403, 'founder_required', 'this label change is a Founder decision');
     if (!rec.driveFileId) throw new RemovalError(409, 'restore_metadata_missing', 'no file recorded');
 
-    const meta = await this.safeMeta(rec.driveFileId);
-    if (!meta) throw new RemovalError(409, 'file_missing', 'the file is no longer present');
+    const fp = await this.probe(rec.driveFileId);
+    if (fp.kind === 'unknown') throw new RemovalError(502, 'provider_unavailable', 'the storage provider could not be read; nothing was changed — retry');
+    if (fp.kind === 'absent') throw new RemovalError(409, 'file_missing', 'the file is no longer present');
+    const meta = fp.meta;
     const dest = folderOf(trash, to);
     if (!(meta.parents.length === 1 && meta.parents[0] === dest)) {
-      try {
-        await this.drive.moveFile(rec.driveFileId, { addParent: dest, removeParents: meta.parents });
-      } catch {
-        throw new RemovalError(502, 'move_failed', 'the file could not be moved between trash folders');
-      }
-      const after = await this.safeMeta(rec.driveFileId);
-      if (!after || after.parents.length !== 1 || after.parents[0] !== dest) throw new RemovalError(502, 'move_unverified', 'the move could not be verified; it will be reconciled', { removalId });
+      const moved = await this.moveAndVerify(rec.driveFileId, dest, meta.parents);
+      if (moved === 'not_moved') throw new RemovalError(502, 'move_failed', 'the file could not be moved between trash folders');
+      if (moved === 'unknown') throw new RemovalError(502, 'move_unverified', 'the move could not be verified; it will be reconciled', { removalId });
     }
     const r = await this.commit(() => this.store.transition(rec.id, [rec.state as RemovalState], { to }, { actor: actor.email, detail: { label: to, founderDecision: edge.founder } }), rec.id);
-    return r ?? (await this.store.get(rec.id))!;
+    if (r) return r;
+    // Lost the compare-and-set: someone else changed this item first. Never report a label change that did not happen.
+    const now = await this.store.get(rec.id);
+    if (now && now.state === to) return now;
+    throw new RemovalError(409, 'concurrent_change', `this item changed state concurrently (now "${now?.state ?? 'unknown'}"); reload and retry`, { removalId: rec.id });
   }
 
   // ── manual purge acknowledgement (Founder + step-up) ───────────────────────────────────────────────────────────────
@@ -310,7 +327,7 @@ export class RemovalService {
     if (!folder || folder.providerTrashed) throw new RemovalError(503, 'storage_unavailable', 'the approved-for-purge folder is not reachable, so absence cannot be verified', { removalId });
     if (listing.some((e) => e.id === rec.driveFileId)) throw new RemovalError(409, 'file_still_present', 'the file is still listed in the approved-for-purge folder', { removalId });
 
-    const evidence = { verifiedAt: new Date().toISOString(), fileLookup: 'not_found', storageFolderReachable: true, folderId: trash.approvedId, listedInFolder: false };
+    const evidence = { verifiedAt: new Date().toISOString(), fileLookup: 'not_found', meaning: 'not visible to the application credential (a human deleted it, or it is no longer visible to this credential — the Founder confirms the console deletion)', storageFolderReachable: true, folderId: trash.approvedId, listedInFolder: false };
     const done = await this.commit(
       () => this.store.acknowledgePurge(removalId, { actor: actor.email, actorPrincipal: actor.principal ?? null, reason, reclaimedBytesReported: reclaimed, reference: input.reference?.slice(0, 200) ?? null, absenceEvidence: evidence }),
       removalId
@@ -360,12 +377,13 @@ export class RemovalService {
   /** Read-only verification of the configured storage (the directive: verify before provisioning). Creates nothing. */
   async storageCheck() {
     const t = this.cfg.trash;
-    const plan = ['99 — TRASH (name is configuration; see the contract for the naming-convention note)', '  01 — Pending Review', '  02 — Approved for Purge', '  03 — Recovery Hold'];
+    const plan = ['13_MANAGED_TRASH (under RMG_CREATOR_OS; names are configuration — see the runbook)', '  01_PENDING_REVIEW', '  02_APPROVED_FOR_PURGE', '  03_RECOVERY_HOLD'];
     if (!t) return { configured: false as const, ok: false, checks: [] as Array<Record<string, unknown>>, wouldProvision: plan, note: 'No trash folders are configured: removal is DETACH-ONLY and nothing is moved.' };
     const checks: Array<Record<string, unknown>> = [];
     const probe = async (label: string, id: string) => {
-      const m = await this.safeMeta(id);
-      checks.push({ label, id, exists: !!m, providerTrashed: m?.providerTrashed ?? null, writable: m?.capabilities.canAddChildren ?? false, parents: m?.parents ?? [] });
+      const pr = await this.probe(id);
+      const m = pr.kind === 'found' ? pr.meta : null;
+      checks.push({ label, id, exists: !!m, ...(pr.kind === 'unknown' ? { error: 'provider_unavailable' } : {}), providerTrashed: m?.providerTrashed ?? null, writable: m?.capabilities.canAddChildren ?? false, parents: m?.parents ?? [] });
       return m;
     };
     if (t.rootId) await probe('root', t.rootId);
@@ -398,15 +416,35 @@ export class RemovalService {
     for (const rec of stuck) {
       report.examined++;
       const state = rec.state as RemovalState;
-      const meta = rec.driveFileId ? await this.safeMeta(rec.driveFileId) : null;
+      // `requested`: the write-ahead row exists but NO provider call has happened yet (the move comes after `moving`). A crash
+      // here leaves the subject claimed forever unless we close it. Safe: nothing was touched.
+      if (state === 'requested') {
+        try {
+          const r = await this.store.transition(rec.id, ['requested'], { to: 'failed', lastError: 'interrupted before any provider call' }, { actor: 'reconciler', detail: { reconciled: true } });
+          if (r) report.repaired.push({ removalId: rec.id, from: state, to: 'failed', why: 'interrupted before the move began; nothing was touched, the subject can be removed again' });
+        } catch (err) {
+          report.unresolved.push({ removalId: rec.id, state, kind: 'inconsistent', why: errText(err) });
+        }
+        continue;
+      }
+      const fp = rec.driveFileId ? await this.probe(rec.driveFileId) : ({ kind: 'absent' } as const);
+      if (fp.kind === 'unknown') {
+        // A provider error is not evidence about the file. Touch nothing; report.
+        report.unresolved.push({ removalId: rec.id, state, kind: 'inconsistent', why: 'the storage provider could not be read; left unchanged' });
+        continue;
+      }
+      const meta = fp.kind === 'found' ? fp.meta : null;
       const label = trash && meta ? labelOfFolder(trash, meta.parents) : null;
       const origin = rec.originalParentIds?.[0];
       try {
-        if (state === 'requested' || state === 'moving') {
-          if (label) {
+        if (state === 'moving') {
+          if (label === 'approved_for_purge') {
+            // Reconciliation must never create an approval: only a Founder action does.
+            report.unresolved.push({ removalId: rec.id, state, kind: 'inconsistent', why: 'file is in the approved-for-purge folder without a Founder approval; not relabelled' });
+          } else if (label) {
             const r = await this.store.commitRemoved(rec.id, [state], { to: label }, { actor: 'reconciler', detail: { reconciled: true, from: state } });
             if (r) report.repaired.push({ removalId: rec.id, from: state, to: label, why: 'file found in managed trash; commit completed' });
-          } else if (meta && origin && meta.parents.includes(origin)) {
+          } else if (meta && origin && meta.parents.includes(origin) && meta.parents.length === 1) {
             const r = await this.store.transition(rec.id, [state], { to: 'failed', lastError: 'move was never performed (file still at original location)' }, { actor: 'reconciler', detail: { reconciled: true } });
             if (r) report.repaired.push({ removalId: rec.id, from: state, to: 'failed', why: 'file never left its original location' });
           } else if (!meta) {
@@ -432,11 +470,28 @@ export class RemovalService {
       const { items } = await this.store.list({ states: [...TRASH_LABELS], limit: 200 });
       for (const rec of items) {
         if (!rec.driveFileId) continue;
-        const meta = await this.safeMeta(rec.driveFileId);
+        const fp = await this.probe(rec.driveFileId);
+        if (fp.kind === 'unknown') {
+          report.unresolved.push({ removalId: rec.id, state: rec.state as RemovalState, kind: 'inconsistent', why: 'the storage provider could not be read; left unchanged' });
+          continue;
+        }
+        const meta = fp.kind === 'found' ? fp.meta : null;
         const actual = meta ? labelOfFolder(trash, meta.parents) : null;
-        if (meta && actual && actual !== rec.state) {
-          const r = await this.store.transition(rec.id, [rec.state as RemovalState], { to: actual }, { actor: 'reconciler', detail: { reconciled: true, why: 'label followed the file' } });
-          if (r) report.repaired.push({ removalId: rec.id, from: rec.state as RemovalState, to: actual, why: 'label followed the folder the file is in' });
+        if (meta?.providerTrashed) {
+          // Sitting in the provider's OWN trash would let the provider expire it automatically — the thing this policy forbids.
+          report.unresolved.push({ removalId: rec.id, state: rec.state as RemovalState, kind: 'inconsistent', why: 'file is in the storage provider\'s own trash (auto-expires); restore it from there at once' });
+        } else if (meta && !actual) {
+          // Two parents, or a parent that is not a trash label: the file is not where the ledger says. Report; do not guess.
+          report.unresolved.push({ removalId: rec.id, state: rec.state as RemovalState, kind: 'inconsistent', why: `file is not in exactly one managed-trash folder (parents: ${meta.parents.join(', ') || 'none'})` });
+        } else if (meta && actual && actual !== rec.state) {
+          if (actual === 'approved_for_purge') {
+            // Never PROMOTE to approved_for_purge from a folder position: that would forge a Founder decision.
+            report.unresolved.push({ removalId: rec.id, state: rec.state as RemovalState, kind: 'inconsistent', why: 'file is in the approved-for-purge folder but the item was not approved by the Founder; not relabelled — move it back' });
+          } else {
+            // Moving toward caution (e.g. approved -> pending/hold) follows the folder.
+            const r = await this.store.transition(rec.id, [rec.state as RemovalState], { to: actual }, { actor: 'reconciler', detail: { reconciled: true, why: 'label followed the file' } });
+            if (r) report.repaired.push({ removalId: rec.id, from: rec.state as RemovalState, to: actual, why: 'label followed the folder the file is in' });
+          }
         } else if (!meta) {
           // A missing file is only EXPECTED when the Founder approved it for purge. Everything else is an unexplained loss.
           const approved = rec.state === 'approved_for_purge';
@@ -464,7 +519,7 @@ export class RemovalService {
 
   // ── internals ─────────────────────────────────────────────────────────────────────────────────────────────────
   private asResult(removal: LedgerRecord, idempotent: boolean): RemovalResult {
-    return { removal, outcome: removal.outcome === 'trash' ? 'trash' : 'detach', recoverable: true, idempotent };
+    return { removal, outcome: removal.outcome === 'trash' ? 'trash' : 'detach', recoverable: removal.state !== 'purge_acknowledged', idempotent };
   }
 
   /** A database failure AFTER the provider call is not a failed removal: the record stays recoverable. Never claim success. */
@@ -481,12 +536,49 @@ export class RemovalService {
     await this.store.transition(removalId, ['requested'], { to: 'failed', lastError: errText(err) }, { actor, detail: { step: 'preflight' } });
   }
 
+  /** Post-move verification: a null here only ever makes us MORE cautious (the record is left for reconciliation). */
   private async safeMeta(id: string): Promise<DriveFileMeta | null> {
     try {
       return await this.drive.getFileMetadata(id);
     } catch {
       return null;
     }
+  }
+
+  /**
+   * Tri-state provider lookup. A lookup that ERRORS is `unknown` — it must never be read as "the file is gone".
+   * Only a clean "not found" is `absent`.
+   */
+  private async probe(id: string): Promise<{ kind: 'found'; meta: DriveFileMeta } | { kind: 'absent' } | { kind: 'unknown' }> {
+    try {
+      const meta = await this.drive.getFileMetadata(id);
+      return meta ? { kind: 'found', meta } : { kind: 'absent' };
+    } catch {
+      return { kind: 'unknown' };
+    }
+  }
+
+  /**
+   * Move a file and report what ACTUALLY happened, whatever the move call said. A provider can move the file and still
+   * time out / 5xx, or answer OK and move nothing; so the outcome is always re-read.
+   *   moved     — the file's parents are now exactly [dest]
+   *   not_moved — the file is still where it was (nothing changed)
+   *   unknown   — unreadable, or in some other arrangement: leave the record for reconciliation, never guess
+   */
+  private async moveAndVerify(fileId: string, dest: string, removeParents: string[]): Promise<'moved' | 'not_moved' | 'unknown'> {
+    let threw = false;
+    try {
+      await this.drive.moveFile(fileId, { addParent: dest, removeParents });
+    } catch {
+      threw = true;
+    }
+    const p = await this.probe(fileId);
+    if (p.kind !== 'found') return 'unknown';
+    const parents = p.meta.parents;
+    if (parents.length === 1 && parents[0] === dest) return 'moved';
+    const unchanged = parents.length === removeParents.length && removeParents.every((x) => parents.includes(x));
+    // A call that reported success but changed nothing is ambiguous (eventual consistency?): do not call it a failure.
+    return threw && unchanged ? 'not_moved' : 'unknown';
   }
 }
 

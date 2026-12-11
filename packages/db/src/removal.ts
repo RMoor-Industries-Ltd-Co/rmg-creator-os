@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import type { Database } from './client.js';
-import { assets, characters, removalEvents, removalLedger, removalPurgeAcks, videos, productions, adIndex } from './schema.js';
+import { assets, characters, removalEvents, removalLedger, removalPurgeAcks, videos, productions, adIndex, posts } from './schema.js';
 
 /**
  * Persistence for recoverable removal (issue #91; docs/governance/recoverable-removal-contract.md).
@@ -252,6 +252,14 @@ export function createPgRemovalStore(db: Database): RemovalStore {
           .from(characters)
           .where(or(eq(characters.portraitAssetId, subject.id), sql`${characters.referenceAssetIds} @> ${JSON.stringify([subject.id])}::jsonb`));
         for (const c of chars) blocking.push({ kind: 'character', id: c.id, detail: c.name });
+        // A production's CURRENT voice take, and a post's cover image, are live references to the asset row.
+        const takes = await db
+          .select({ id: productions.id })
+          .from(productions)
+          .where(or(eq(productions.voiceTakeAssetIdV2, subject.id), eq(productions.voiceTakeAssetIdV3, subject.id)));
+        for (const p of takes) blocking.push({ kind: 'production_voice_take', id: p.id });
+        const covers = await db.select({ id: posts.id }).from(posts).where(eq(posts.coverAssetId, subject.id));
+        for (const p of covers) blocking.push({ kind: 'post_cover', id: p.id });
       } else {
         const prods = await db.select({ id: productions.id }).from(productions).where(eq(productions.finalVideoRowId, subject.id));
         for (const p of prods) blocking.push({ kind: 'production_final_video', id: p.id });
@@ -261,12 +269,12 @@ export function createPgRemovalStore(db: Database): RemovalStore {
         const otherAssets = await db
           .select({ id: assets.id })
           .from(assets)
-          .where(and(eq(assets.driveFileId, fid), isNull(assets.removalId)));
+          .where(and(eq(assets.driveFileId, fid), or(isNull(assets.removalId), sql`${assets.removalId} in (select id from removal_ledger where state = 'detached')`)));
         for (const a of otherAssets) if (!(subject.type === 'asset' && a.id === subject.id)) sharing.push({ kind: 'asset', id: a.id });
         const otherVideos = await db
           .select({ id: videos.id })
           .from(videos)
-          .where(and(eq(videos.driveFileId, fid), isNull(videos.removalId)));
+          .where(and(eq(videos.driveFileId, fid), or(isNull(videos.removalId), sql`${videos.removalId} in (select id from removal_ledger where state = 'detached')`)));
         for (const v of otherVideos) if (!(subject.type === 'video' && v.id === subject.id)) sharing.push({ kind: 'video', id: v.id });
         const prods = await db
           .select({ id: productions.id })
