@@ -157,6 +157,61 @@ describe('Founder-only: marking an item "approved for purge" (still only a label
   });
 });
 
+describe('Founder-only: acknowledging a purge a human already performed (records; never deletes)', () => {
+  const FOUNDER = 'rahm@rmasters.group';
+  beforeEach(async () => {
+    await app.inject({ method: 'DELETE', url: '/assets/a1', headers: as('editor@rmg.test') });
+    await app.inject({ method: 'POST', url: '/admin/trash/rm-1/approve-for-purge', headers: as(FOUNDER, { cookie: freshStepUp(FOUNDER) }) });
+  });
+  const ack = (email: string | undefined, body: unknown, cookieHdr?: string, id = 'rm-1') =>
+    app.inject({ method: 'POST', url: `/admin/trash/${id}/acknowledge-purge`, headers: as(email, cookieHdr ? { cookie: cookieHdr } : {}), payload: body as object });
+
+  it('401 without a session; 403 founder_required for an editor even with a perfect step-up', async () => {
+    drive.purgeManually('file-a1');
+    expect((await ack(undefined, { reason: 'x' })).statusCode).toBe(401);
+    const r = await ack('editor@rmg.test', { reason: 'x' }, freshStepUp('editor@rmg.test'));
+    expect([r.statusCode, r.json().code]).toEqual([403, 'founder_required']);
+    expect(store.acks.size).toBe(0);
+  });
+
+  it('403 step_up_required for the Founder without / with stale / forged / foreign step-up', async () => {
+    drive.purgeManually('file-a1');
+    const bad = [undefined, freshStepUp(FOUNDER, NOW_MS / 1000 - 4000), `${STEP_UP_COOKIE}=${signStepUpCookie({ email: FOUNDER, stepUpId: 'x', authTime: NOW_MS / 1000 }, 'WRONG')}`, freshStepUp('someone@x.test')];
+    for (const c of bad) expect((await ack(FOUNDER, { reason: 'x' }, c)).json().code).toBe('step_up_required');
+    expect(store.acks.size).toBe(0);
+    expect((await store.get('rm-1'))!.state).toBe('approved_for_purge');
+  });
+
+  it('records the acknowledgement once the file is verifiably gone — and says the SYSTEM deleted nothing', async () => {
+    drive.purgeManually('file-a1');
+    const r = await ack(FOUNDER, { reason: 'freeing space', reclaimedBytes: 4096, reference: 'ticket-91' }, freshStepUp(FOUNDER));
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toMatchObject({ ok: true, removalId: 'rm-1', state: 'purge_acknowledged', idempotent: false, systemDeleted: false });
+    expect(drive.calls.some((c) => /delet|purg|trash|remove/i.test(c.op))).toBe(false);
+    const again = await ack(FOUNDER, { reason: 'retry' }, freshStepUp(FOUNDER));
+    expect(again.json()).toMatchObject({ ok: true, idempotent: true, acknowledgedAt: r.json().acknowledgedAt });
+  });
+
+  it('409 file_still_present when the file still exists (a false acknowledgement); 409 purge_not_approved when not approved; 400 without a reason', async () => {
+    const present = await ack(FOUNDER, { reason: 'x' }, freshStepUp(FOUNDER));
+    expect([present.statusCode, present.json().code]).toEqual([409, 'file_still_present']);
+    expect(drive.files.has('file-a1')).toBe(true); // refusing did not touch it
+    drive.purgeManually('file-a1');
+    expect((await ack(FOUNDER, {}, freshStepUp(FOUNDER))).statusCode).toBe(400);
+    expect((await ack(FOUNDER, { reason: 'x' }, freshStepUp(FOUNDER), 'rm-404')).statusCode).toBe(404);
+    expect(store.acks.size).toBe(0);
+  });
+
+  it('GET /admin/trash/reclaimed lists acknowledgements for any signed-in human (read-only)', async () => {
+    drive.purgeManually('file-a1');
+    await ack(FOUNDER, { reason: 'x', reclaimedBytes: 77 }, freshStepUp(FOUNDER));
+    const r = await app.inject({ method: 'GET', url: '/admin/trash/reclaimed', headers: as('editor@rmg.test') });
+    expect(r.statusCode).toBe(200);
+    expect(r.json().acknowledgements).toEqual([expect.objectContaining({ removalId: 'rm-1', reclaimedBytesReported: 77, actor: FOUNDER })]);
+    expect((await app.inject({ method: 'GET', url: '/admin/trash/reclaimed' })).statusCode).toBe(401);
+  });
+});
+
 describe('there is NO route that deletes, purges or expires anything', () => {
   it.each([
     ['DELETE', '/admin/trash/rm-1'],
@@ -173,7 +228,7 @@ describe('there is NO route that deletes, purges or expires anything', () => {
   });
 
   it('the removal routes are session-guarded: not public, and not machine/worker routes (no agent path)', () => {
-    for (const [m, u] of [['DELETE', '/assets/x'], ['DELETE', '/videos/x'], ['GET', '/admin/trash'], ['POST', '/admin/trash/x/restore'], ['POST', '/admin/trash/x/approve-for-purge'], ['POST', '/admin/trash/reconcile']] as const) {
+    for (const [m, u] of [['DELETE', '/assets/x'], ['DELETE', '/videos/x'], ['GET', '/admin/trash'], ['POST', '/admin/trash/x/restore'], ['POST', '/admin/trash/x/approve-for-purge'], ['POST', '/admin/trash/x/acknowledge-purge'], ['GET', '/admin/trash/reclaimed'], ['POST', '/admin/trash/reconcile']] as const) {
       expect(isPublicRoute(m, u)).toBe(false);
       expect(isWorkerRoute(m, u)).toBe(false);
     }

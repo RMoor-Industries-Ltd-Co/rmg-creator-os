@@ -159,4 +159,60 @@ d('recoverable removal — service + PostgreSQL', () => {
     expect(u.permanentPurge).toBe('manual-founder-only');
     await expect(pool.query(`delete from removal_ledger where id=$1`, [r.removal.id])).rejects.toThrow(/never deleted/);
   });
+
+  describe('manual purge acknowledgement over real Postgres', () => {
+    const FOUNDER = { email: 'rahm@rmasters.group', principal: 'rahm@business' };
+    async function approvedFile() {
+      const svc = mk();
+      const { id, file } = await seed('generated');
+      const r = await svc.remove('asset', id, ACTOR);
+      await svc.review(r.removal.id, 'approved_for_purge', FOUNDER);
+      return { svc, id, file, rid: r.removal.id };
+    }
+
+    it('records a human purge only after verified absence; the provider is only ever READ; the ledger and tombstone survive', async () => {
+      const { svc, id, file, rid } = await approvedFile();
+      const e = await svc.acknowledgePurge(rid, FOUNDER, { reason: 'too early' }).catch((x) => x as RemovalError);
+      expect((e as RemovalError).code).toBe('file_still_present');
+      drive.purgeManually(file);
+      const moves = drive.callsTo('moveFile').length;
+      const r = await svc.acknowledgePurge(rid, FOUNDER, { reason: 'storage cleanup', reclaimedBytes: 4096 });
+      expect(r.record.state).toBe('purge_acknowledged');
+      expect(drive.callsTo('moveFile')).toHaveLength(moves);
+      expect(drive.calls.some((c) => /delet|trash|purg|remove/i.test(c.op))).toBe(false);
+      expect(await removalIdOf(id)).toBe(rid);
+      expect((await svc.usage()).reclaimed.items).toBeGreaterThanOrEqual(1);
+    });
+
+    it('CONCURRENT acknowledgements through the service: one ack row, all callers get the same answer', async () => {
+      const { svc, file, rid } = await approvedFile();
+      drive.purgeManually(file);
+      const out = await Promise.all(Array.from({ length: 12 }, (_, i) => svc.acknowledgePurge(rid, { ...FOUNDER, email: `f${i}@x.test` }, { reason: `r${i}` })));
+      expect(new Set(out.map((o) => o.acknowledgement.id)).size).toBe(1);
+      expect(out.filter((o) => !o.idempotent)).toHaveLength(1);
+      expect((await pool.query(`select count(*)::int c from removal_purge_acks where removal_id=$1`, [rid])).rows[0].c).toBe(1);
+    });
+
+    it('an unexpected disappearance (never approved) cannot be acknowledged and stays unresolved', async () => {
+      const svc = mk();
+      const { id, file } = await seed('generated');
+      const r = await svc.remove('asset', id, ACTOR);
+      drive.purgeManually(file);
+      expect(((await svc.acknowledgePurge(r.removal.id, FOUNDER, { reason: 'x' }).catch((x) => x)) as RemovalError).code).toBe('purge_not_approved');
+      const rep = await svc.reconcile();
+      expect(rep.unresolved).toEqual(expect.arrayContaining([expect.objectContaining({ removalId: r.removal.id, kind: 'unexpected_missing' })]));
+      expect((await pool.query(`select count(*)::int c from removal_purge_acks where removal_id=$1`, [r.removal.id])).rows[0].c).toBe(0);
+    });
+
+    it('a database failure while recording leaves the item approved-for-purge with no ack; a retry succeeds', async () => {
+      const { file, rid } = await approvedFile();
+      drive.purgeManually(file);
+      let fail = true;
+      const flaky: RemovalStore = Object.create(real, { acknowledgePurge: { value: async (...a: Parameters<RemovalStore['acknowledgePurge']>) => { if (fail) { fail = false; throw new Error('connection terminated'); } return real.acknowledgePurge(...a); } } });
+      const svc = new RemovalService({ store: flaky, drive, config: makeConfig(), newId: () => uid('rm') });
+      expect(((await svc.acknowledgePurge(rid, FOUNDER, { reason: 'x' }).catch((x) => x)) as RemovalError).status).toBe(500);
+      expect((await real.get(rid))!.state).toBe('approved_for_purge');
+      expect((await svc.acknowledgePurge(rid, FOUNDER, { reason: 'x' })).idempotent).toBe(false);
+    });
+  });
 });

@@ -57,9 +57,17 @@ describe('no destructive provider or database path exists in application source'
     expect(s).toMatch(/Pick<DriveClient, 'getFileMetadata' \| 'listPermissions' \| 'moveFile' \| 'listFolder' \| 'updateFile'>/);
   });
 
+  it('purge acknowledgement only READS the provider: the service has no move/update/delete call inside it', () => {
+    const svc = strip(read(join(ROOT, 'apps/gateway/src/removal/service.ts')));
+    const body = svc.slice(svc.indexOf('async acknowledgePurge('), svc.indexOf('async reclaimedList('));
+    expect(body.length).toBeGreaterThan(500);
+    expect(body).not.toMatch(/\.(moveFile|updateFile|deleteFile|trashFile|createFile|uploadFile)\b/);
+    expect([...body.matchAll(/this\.drive\.(\w+)/g)].map((m) => m[1]).sort()).toEqual(['getFileMetadata', 'getFileMetadata', 'listFolder']);
+  });
+
   it('the migration forbids deleting, truncating or editing the audit evidence', () => {
     const m = read(join(ROOT, 'packages/db/drizzle/0025_recoverable_removal.sql'));
-    for (const t of ['removal_ledger_no_delete', 'removal_events_no_change', 'removal_ledger_no_truncate', 'removal_events_no_truncate']) expect(m).toContain(t);
+    for (const t of ['removal_ledger_no_delete', 'removal_events_no_change', 'removal_ledger_no_truncate', 'removal_events_no_truncate', 'removal_purge_acks_no_change', 'removal_purge_acks_no_truncate']) expect(m).toContain(t);
     expect(m.replace(/--.*$/gm, '')).not.toMatch(/'purged'|'deleted'|'expired'/); // comments may mention them; the schema must not
   });
 });

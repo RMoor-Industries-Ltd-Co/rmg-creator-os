@@ -242,7 +242,9 @@ export const videos = pgTable('videos', {
  * States: requested -> moving -> pending_review | approved_for_purge | recovery_hold  (bytes moved to managed trash)
  *         detached                                   (reference detached; bytes untouched)
  *         restoring -> restored ;  failed ;  blocked
- * NO state means "purged": permanent deletion is manual, human, outside this system.
+ *         approved_for_purge -> purge_acknowledged   (a Founder RECORDS that a human already deleted the file)
+ * No state means "the system purged": permanent deletion is manual, human, outside this system. `purge_acknowledged`
+ * records a completed human action after the file's absence was verified; the system never performs the deletion.
  */
 export const removalLedger = pgTable(
   'removal_ledger',
@@ -278,10 +280,35 @@ export const removalLedger = pgTable(
     // At most ONE active removal per subject: this is what makes concurrent removal safe and retries idempotent.
     uniqueIndex('removal_ledger_one_active_per_subject')
       .on(t.subjectType, t.subjectId)
-      .where(sql`state in ('requested','moving','pending_review','approved_for_purge','recovery_hold','restoring','detached')`),
+      .where(sql`state in ('requested','moving','pending_review','approved_for_purge','recovery_hold','restoring','detached','purge_acknowledged')`),
     index('removal_ledger_state_idx').on(t.state, t.stateChangedAt)
   ]
 );
+
+/**
+ * Acknowledgement of a MANUAL purge (migration 0025). The Founder deleted a file by hand in the storage console; this
+ * row RECORDS that completed action after the file's absence was verified. It never performs, requests or triggers a
+ * deletion. Append-only (triggers forbid UPDATE/DELETE/TRUNCATE) and unique per removal. The original ledger row, its
+ * events and the tombstoned subject all remain: history is preserved, only the state moves to `purge_acknowledged`.
+ */
+export const removalPurgeAcks = pgTable('removal_purge_acks', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  removalId: text('removal_id').notNull().unique(),
+  acknowledgedAt: timestamp('acknowledged_at', { withTimezone: true }).defaultNow().notNull(),
+  actor: text('actor').notNull(),
+  actorPrincipal: text('actor_principal'),
+  reason: text('reason').notNull(),
+  driveFileId: text('drive_file_id'),
+  fileName: text('file_name'),
+  /** Size recorded in the ledger when the file entered managed trash. */
+  sizeBytesSnapshot: bigint('size_bytes_snapshot', { mode: 'number' }),
+  /** Optional figure the Founder reports from the storage console (what was actually reclaimed). */
+  reclaimedBytesReported: bigint('reclaimed_bytes_reported', { mode: 'number' }),
+  /** Optional operator reference (ticket / console receipt / log id). */
+  reference: text('reference'),
+  /** What was checked before acknowledging: the file lookup result and that the storage was reachable. */
+  absenceEvidence: jsonb('absence_evidence').$type<Record<string, unknown>>().notNull()
+});
 
 /** Append-only audit trail of every transition (a trigger forbids UPDATE and DELETE). */
 export const removalEvents = pgTable(

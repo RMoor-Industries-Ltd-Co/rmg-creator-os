@@ -3,6 +3,7 @@ import type {
   Dependent,
   LedgerRecord,
   ListFilter,
+  PurgeAckRecord,
   RemovalState,
   RemovalStore,
   RemovalSubjectType,
@@ -59,7 +60,9 @@ export interface ServiceDeps {
 export interface ReconcileReport {
   examined: number;
   repaired: Array<{ removalId: string; from: RemovalState; to: RemovalState; why: string }>;
-  unresolved: Array<{ removalId: string; state: RemovalState; why: string }>;
+  /** `awaiting_purge_acknowledgement`: an APPROVED-for-purge file is gone — probably the Founder's manual purge; acknowledge it
+   *  (or investigate). `unexpected_missing`: anything else that vanished — never assume it was intentional. */
+  unresolved: Array<{ removalId: string; state: RemovalState; kind: 'awaiting_purge_acknowledgement' | 'unexpected_missing' | 'inconsistent'; why: string }>;
 }
 
 const folderOf = (t: TrashFolders, s: TrashLabel) => (s === 'pending_review' ? t.pendingId : s === 'approved_for_purge' ? t.approvedId : t.holdId);
@@ -258,6 +261,73 @@ export class RemovalService {
     return r ?? (await this.store.get(rec.id))!;
   }
 
+  // ── manual purge acknowledgement (Founder + step-up) ───────────────────────────────────────────────────────────────
+  /**
+   * RECORD that a human already purged an approved file. This method NEVER deletes anything and never asks the provider to:
+   * it only reads. It refuses unless (1) the Founder had approved the item for purge, (2) the file's absence is positively
+   * verified, and (3) the storage was reachable when it looked (so lost access cannot masquerade as absence).
+   * Unexpected disappearances stay `unresolved`: there is no way to acknowledge an item that was not approved.
+   */
+  async acknowledgePurge(
+    removalId: string,
+    actor: { email: string; principal?: string | null },
+    input: { reason?: string; reclaimedBytes?: number | null; reference?: string | null }
+  ): Promise<{ record: LedgerRecord; acknowledgement: PurgeAckRecord; idempotent: boolean }> {
+    const rec = await this.store.get(removalId);
+    if (!rec) throw new RemovalError(404, 'not_found', 'removal record not found');
+
+    // Idempotent: a repeat (retry, double-click, lost response) returns the original acknowledgement.
+    if (rec.state === 'purge_acknowledged') {
+      const ack = await this.store.getPurgeAck(removalId);
+      if (ack) return { record: rec, acknowledgement: ack, idempotent: true };
+    }
+    if (rec.state !== 'approved_for_purge') {
+      throw new RemovalError(409, 'purge_not_approved', `only an item the Founder approved for purge can be acknowledged (this one is "${rec.state}")`);
+    }
+    const reason = input.reason?.trim();
+    if (!reason) throw new RemovalError(400, 'reason_required', 'a reason is required to acknowledge a purge');
+    const reclaimed = input.reclaimedBytes ?? null;
+    if (reclaimed !== null && (!Number.isSafeInteger(reclaimed) || reclaimed < 0)) throw new RemovalError(400, 'invalid_reclaimed_bytes', 'reclaimedBytes must be a non-negative integer');
+    const trash = this.cfg.trash;
+    if (!trash) throw new RemovalError(503, 'trash_not_configured', 'managed trash is not configured');
+    if (!rec.driveFileId) throw new RemovalError(409, 'restore_metadata_missing', 'no file was recorded for this item');
+
+    // Verify absence from the provider. A lookup that ERRORS proves nothing and must never count as absence.
+    let file: DriveFileMeta | null;
+    let folder: DriveFileMeta | null;
+    let listing: Array<{ id: string }>;
+    try {
+      file = await this.drive.getFileMetadata(rec.driveFileId);
+      folder = await this.drive.getFileMetadata(trash.approvedId);
+      listing = await this.drive.listFolder(trash.approvedId);
+    } catch {
+      throw new RemovalError(502, 'absence_not_verified', 'could not verify the file is gone; nothing was recorded', { removalId });
+    }
+    if (file) {
+      throw new RemovalError(409, file.providerTrashed ? 'file_in_provider_trash' : 'file_still_present', file.providerTrashed ? 'the file is in the provider\'s own trash, not purged' : 'the file still exists; it has not been purged', { removalId, parents: file.parents });
+    }
+    // Absence only counts if we can still see the storage (a lost credential also answers "not found").
+    if (!folder || folder.providerTrashed) throw new RemovalError(503, 'storage_unavailable', 'the approved-for-purge folder is not reachable, so absence cannot be verified', { removalId });
+    if (listing.some((e) => e.id === rec.driveFileId)) throw new RemovalError(409, 'file_still_present', 'the file is still listed in the approved-for-purge folder', { removalId });
+
+    const evidence = { verifiedAt: new Date().toISOString(), fileLookup: 'not_found', storageFolderReachable: true, folderId: trash.approvedId, listedInFolder: false };
+    const done = await this.commit(
+      () => this.store.acknowledgePurge(removalId, { actor: actor.email, actorPrincipal: actor.principal ?? null, reason, reclaimedBytesReported: reclaimed, reference: input.reference?.slice(0, 200) ?? null, absenceEvidence: evidence }),
+      removalId
+    );
+    if (done) return { record: done.record, acknowledgement: done.ack, idempotent: false };
+
+    // Lost the compare-and-set: someone else acknowledged first (concurrent request), or the state changed under us.
+    const now = await this.store.get(removalId);
+    const ack = now?.state === 'purge_acknowledged' ? await this.store.getPurgeAck(removalId) : null;
+    if (now && ack) return { record: now, acknowledgement: ack, idempotent: true };
+    throw new RemovalError(409, 'purge_not_approved', 'the item changed state while acknowledging; reload and retry', { removalId });
+  }
+
+  async reclaimedList(limit?: number) {
+    return this.store.listPurgeAcks(limit);
+  }
+
   // ── reports ───────────────────────────────────────────────────────────────────────────────────────────────────
   inventory(filter: ListFilter) {
     return this.store.list(filter);
@@ -266,12 +336,13 @@ export class RemovalService {
   async detail(removalId: string) {
     const record = await this.store.get(removalId);
     if (!record) throw new RemovalError(404, 'not_found', 'removal record not found');
-    return { record, events: await this.store.events(removalId) };
+    return { record, events: await this.store.events(removalId), purgeAcknowledgement: await this.store.getPurgeAck(removalId) };
   }
 
   /** Recoverable storage consumption. Sizes come from the ledger snapshot taken at removal time. */
   async usage() {
     const rows: UsageRow[] = await this.store.usage();
+    const reclaimed = await this.store.reclaimed();
     const by = Object.fromEntries(rows.map((r) => [r.state, r]));
     const sum = (k: 'count' | 'totalBytes' | 'unknownSizeCount') => rows.reduce((n, r) => n + r[k], 0);
     return {
@@ -279,6 +350,8 @@ export class RemovalService {
       recoverable: { items: sum('count'), bytes: sum('totalBytes'), itemsWithUnknownSize: sum('unknownSizeCount') },
       // For the Founder's MANUAL storage-reclamation review. Nothing here is, or can be, purged by this system.
       approvedForPurge: { items: by.approved_for_purge?.count ?? 0, bytes: by.approved_for_purge?.totalBytes ?? 0 },
+      /** Storage the Founder has reclaimed MANUALLY and acknowledged. The system reclaims nothing itself. */
+      reclaimed,
       automaticExpiration: 'disabled' as const,
       permanentPurge: 'manual-founder-only' as const
     };
@@ -339,7 +412,7 @@ export class RemovalService {
           } else if (!meta) {
             const r = await this.store.transition(rec.id, [state], { to: 'failed', lastError: 'file not found at the provider' }, { actor: 'reconciler', detail: { reconciled: true } });
             if (r) report.repaired.push({ removalId: rec.id, from: state, to: 'failed', why: 'file not found' });
-          } else report.unresolved.push({ removalId: rec.id, state, why: 'file is in an unexpected location' });
+          } else report.unresolved.push({ removalId: rec.id, state, kind: 'inconsistent', why: 'file is in an unexpected location' });
         } else if (state === 'restoring') {
           if (origin && meta?.parents.includes(origin)) {
             const r = await this.store.commitRestored(rec.id, ['restoring'], { to: 'restored', restoredAt: new Date(), restoredBy: 'reconciler' }, { actor: 'reconciler', detail: { reconciled: true } });
@@ -347,10 +420,10 @@ export class RemovalService {
           } else if (label) {
             const r = await this.store.transition(rec.id, ['restoring'], { to: label }, { actor: 'reconciler', detail: { reconciled: true } });
             if (r) report.repaired.push({ removalId: rec.id, from: state, to: label, why: 'restore never moved the file; reverted' });
-          } else report.unresolved.push({ removalId: rec.id, state, why: 'file is in an unexpected location' });
+          } else report.unresolved.push({ removalId: rec.id, state, kind: 'inconsistent', why: 'file is in an unexpected location' });
         }
       } catch (err) {
-        report.unresolved.push({ removalId: rec.id, state, why: errText(err) });
+        report.unresolved.push({ removalId: rec.id, state, kind: 'inconsistent', why: errText(err) });
       }
     }
 
@@ -364,7 +437,16 @@ export class RemovalService {
         if (meta && actual && actual !== rec.state) {
           const r = await this.store.transition(rec.id, [rec.state as RemovalState], { to: actual }, { actor: 'reconciler', detail: { reconciled: true, why: 'label followed the file' } });
           if (r) report.repaired.push({ removalId: rec.id, from: rec.state as RemovalState, to: actual, why: 'label followed the folder the file is in' });
-        } else if (!meta) report.unresolved.push({ removalId: rec.id, state: rec.state as RemovalState, why: 'file missing from managed trash' });
+        } else if (!meta) {
+          // A missing file is only EXPECTED when the Founder approved it for purge. Everything else is an unexplained loss.
+          const approved = rec.state === 'approved_for_purge';
+          report.unresolved.push({
+            removalId: rec.id,
+            state: rec.state as RemovalState,
+            kind: approved ? 'awaiting_purge_acknowledgement' : 'unexpected_missing',
+            why: approved ? 'file missing from managed trash; it was approved for purge, so acknowledge the manual purge if it was intentional' : 'file missing from managed trash and it was NOT approved for purge — investigate; do not assume it was intentional'
+          });
+        }
       }
     }
 

@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import type { Database } from './client.js';
-import { assets, characters, removalEvents, removalLedger, videos, productions, adIndex } from './schema.js';
+import { assets, characters, removalEvents, removalLedger, removalPurgeAcks, videos, productions, adIndex } from './schema.js';
 
 /**
  * Persistence for recoverable removal (issue #91; docs/governance/recoverable-removal-contract.md).
@@ -26,7 +26,9 @@ export type RemovalState =
   | 'restored'
   | 'detached'
   | 'failed'
-  | 'blocked';
+  | 'blocked'
+  /** Terminal. A Founder RECORDED that a human already purged the file (absence verified). Never means the system deleted anything. */
+  | 'purge_acknowledged';
 
 /** States in which a subject already has an active removal (mirrors the partial unique index). */
 export const ACTIVE_STATES: readonly RemovalState[] = [
@@ -36,13 +38,32 @@ export const ACTIVE_STATES: readonly RemovalState[] = [
   'approved_for_purge',
   'recovery_hold',
   'restoring',
-  'detached'
+  'detached',
+  'purge_acknowledged' // the subject stays tombstoned forever: it can never be removed (or claimed) a second time
 ];
 /** States in which the BYTES sit in managed trash (recoverable storage consumption). */
 export const TRASHED_STATES: readonly RemovalState[] = ['pending_review', 'approved_for_purge', 'recovery_hold'];
 
 export type LedgerRecord = typeof removalLedger.$inferSelect;
 export type RemovalEventRecord = typeof removalEvents.$inferSelect;
+export type PurgeAckRecord = typeof removalPurgeAcks.$inferSelect;
+
+export interface PurgeAckInput {
+  actor: string;
+  actorPrincipal?: string | null;
+  reason: string;
+  reclaimedBytesReported?: number | null;
+  reference?: string | null;
+  /** What was verified before acknowledging (file lookup result, storage reachability). */
+  absenceEvidence: Record<string, unknown>;
+}
+
+export interface ReclaimedUsage {
+  items: number;
+  /** Reported bytes where the Founder supplied them, else the size snapshot taken when the file entered trash. */
+  bytes: number;
+  itemsWithUnknownSize: number;
+}
 
 export interface RemovalSubject {
   type: RemovalSubjectType;
@@ -140,6 +161,16 @@ export interface RemovalStore {
   usage(): Promise<UsageRow[]>;
   /** Records stuck in a transient state longer than `olderThanSeconds` (candidates for reconciliation). */
   stuck(olderThanSeconds: number): Promise<LedgerRecord[]>;
+  /**
+   * Record that a human manually purged an approved file. ONE transaction: compare-and-set approved_for_purge →
+   * purge_acknowledged, append the acknowledgement row, write the audit event. Returns null (and changes nothing) if the
+   * record is not in `approved_for_purge` (e.g. a concurrent acknowledgement already won).
+   */
+  acknowledgePurge(removalId: string, input: PurgeAckInput): Promise<{ record: LedgerRecord; ack: PurgeAckRecord } | null>;
+  getPurgeAck(removalId: string): Promise<PurgeAckRecord | null>;
+  listPurgeAcks(limit?: number): Promise<PurgeAckRecord[]>;
+  /** Storage the Founder has reclaimed manually (acknowledged purges). */
+  reclaimed(): Promise<ReclaimedUsage>;
 }
 
 const subjectTable = (t: RemovalSubjectType) => (t === 'asset' ? assets : videos);
@@ -386,6 +417,56 @@ export function createPgRemovalStore(db: Database): RemovalStore {
         .groupBy(removalLedger.state);
       return rows.map((r) => ({ state: r.state as RemovalState, count: r.count, totalBytes: r.totalBytes, unknownSizeCount: r.unknown }));
     },
+
+    async acknowledgePurge(removalId, input) {
+      return db.transaction(async (tx) => {
+        const row = await cas(
+          tx as never,
+          removalId,
+          ['approved_for_purge'],
+          { to: 'purge_acknowledged' },
+          { actor: input.actor, detail: { acknowledgedPurge: true, reference: input.reference ?? null, performedBy: 'human', systemDeleted: false } }
+        );
+        if (!row) return null;
+        const [ack] = await tx
+          .insert(removalPurgeAcks)
+          .values({
+            removalId,
+            actor: input.actor,
+            actorPrincipal: input.actorPrincipal ?? null,
+            reason: input.reason,
+            driveFileId: row.driveFileId,
+            fileName: row.fileName,
+            sizeBytesSnapshot: row.sizeBytes,
+            reclaimedBytesReported: input.reclaimedBytesReported ?? null,
+            reference: input.reference ?? null,
+            absenceEvidence: input.absenceEvidence
+          })
+          .returning();
+        return { record: row, ack: ack! };
+      });
+    },
+
+    async getPurgeAck(removalId) {
+      const [row] = await db.select().from(removalPurgeAcks).where(eq(removalPurgeAcks.removalId, removalId));
+      return row ?? null;
+    },
+
+    async listPurgeAcks(limit = 50) {
+      return db.select().from(removalPurgeAcks).orderBy(desc(removalPurgeAcks.acknowledgedAt), desc(removalPurgeAcks.id)).limit(Math.min(Math.max(limit, 1), 200));
+    },
+
+    async reclaimed() {
+      const [r] = await db
+        .select({
+          items: sql<number>`count(*)::int`,
+          bytes: sql<number>`coalesce(sum(coalesce(${removalPurgeAcks.reclaimedBytesReported}, ${removalPurgeAcks.sizeBytesSnapshot})), 0)::float8`,
+          unknown: sql<number>`count(*) filter (where ${removalPurgeAcks.reclaimedBytesReported} is null and ${removalPurgeAcks.sizeBytesSnapshot} is null)::int`
+        })
+        .from(removalPurgeAcks);
+      return { items: r?.items ?? 0, bytes: r?.bytes ?? 0, itemsWithUnknownSize: r?.unknown ?? 0 };
+    },
+
 
     async stuck(olderThanSeconds) {
       return db

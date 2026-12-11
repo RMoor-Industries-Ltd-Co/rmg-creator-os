@@ -1,5 +1,5 @@
 import type {
-  ClaimInput, Dependent, DependentSet, LedgerRecord, ListFilter, RemovalEventRecord, RemovalState, RemovalStore,
+  ClaimInput, Dependent, DependentSet, LedgerRecord, ListFilter, PurgeAckInput, PurgeAckRecord, RemovalEventRecord, RemovalState, RemovalStore,
   RemovalSubject, RemovalSubjectType, TransitionPatch, EventInput, UsageRow
 } from '@rmg-creator-os/db';
 import type { DriveFileMeta, DrivePermission } from '@rmg-creator-os/integrations';
@@ -31,6 +31,8 @@ export class FakeDrive implements RemovalDrive {
   failMove = false;
   moveIsSilentNoop = false; // provider says OK but nothing moved (the ambiguous case)
   failMetadataFor = new Set<string>();
+  failListFolder = false;
+  listOverride: Array<{ id: string; name: string; mimeType: string }> | null = null;
 
   constructor() {
     for (const [id, name] of Object.entries({ [FOLDERS.owned]: 'audio', [FOLDERS.ownedImg]: 'images', [FOLDERS.library]: 'library', [FOLDERS.root]: '99 — TRASH', [FOLDERS.pending]: '01 — Pending Review', [FOLDERS.approved]: '02 — Approved for Purge', [FOLDERS.hold]: '03 — Recovery Hold' })) {
@@ -46,6 +48,9 @@ export class FakeDrive implements RemovalDrive {
     this.files.set(id, { meta: { id, name, mimeType: 'audio/mpeg', sizeBytes: 4096, md5Checksum: `md5-${id}`, parents: [parent], providerTrashed: false, ownerEmail: 'owner@x.test', capabilities: { canEdit: true, canAddChildren: false, canMoveItemWithinDrive: true }, ...over }, perms, bytes: `bytes-of-${id}` });
   }
 
+  /** The Founder deleting a file BY HAND in the storage console. Deliberately not a recorded provider call: the
+   *  application never makes this call, and the tests assert exactly that. */
+  purgeManually(id: string) { this.files.delete(id); }
   parentsOf(id: string) { return this.files.get(id)!.meta.parents; }
   bytesOf(id: string) { return this.files.get(id)!.bytes; }
   callsTo(op: string) { return this.calls.filter((c) => c.op === op); }
@@ -70,6 +75,8 @@ export class FakeDrive implements RemovalDrive {
   }
   async listFolder(folderId: string) {
     this.calls.push({ op: 'listFolder', args: folderId });
+    if (this.failListFolder) throw new Error('list unavailable');
+    if (this.listOverride) return this.listOverride;
     return [...this.files.values()].filter((f) => f.meta.parents.includes(folderId)).map((f) => ({ id: f.meta.id, name: f.meta.name, mimeType: f.meta.mimeType }));
   }
   async updateFile(id: string, opts: { name?: string }) {
@@ -87,6 +94,8 @@ export class MemoryStore implements RemovalStore {
   eventLog: RemovalEventRecord[] = [];
   deps = new Map<string, DependentSet>();
   failNextCommit = false; // simulate the database failing AFTER the provider move
+  failNextAck = false;
+  acks = new Map<string, PurgeAckRecord>();
   failUsage = false;
   private seq = 0;
   private clock = Date.parse('2026-12-11T00:00:00Z');
@@ -104,7 +113,7 @@ export class MemoryStore implements RemovalStore {
   async loadSubject(t: RemovalSubjectType, id: string) { const s = this.subjects.get(this.key(t, id)); return s ? { ...s } : null; }
   async findDependents(s: RemovalSubject) { return this.deps.get(this.key(s.type, s.id)) ?? { blocking: [], sharing: [] }; }
 
-  private active(t: string, id: string) { return [...this.ledger.values()].find((r) => r.subjectType === t && r.subjectId === id && ['requested', 'moving', 'pending_review', 'approved_for_purge', 'recovery_hold', 'restoring', 'detached'].includes(r.state)); }
+  private active(t: string, id: string) { return [...this.ledger.values()].find((r) => r.subjectType === t && r.subjectId === id && ['requested', 'moving', 'pending_review', 'approved_for_purge', 'recovery_hold', 'restoring', 'detached', 'purge_acknowledged'].includes(r.state)); }
   private event(removalId: string, actor: string, from: string | null, to: string, detail: Record<string, unknown>) {
     this.eventLog.push({ id: `ev-${++this.seq}`, removalId, at: this.now(), actor, fromState: from, toState: to, detail });
   }
@@ -170,6 +179,21 @@ export class MemoryStore implements RemovalStore {
       by.set(r.state, u);
     }
     return [...by.values()];
+  }
+  async acknowledgePurge(id: string, input: PurgeAckInput) {
+    if (this.failNextAck) { this.failNextAck = false; throw new Error('connection terminated'); }
+    const row = this.cas(id, ['approved_for_purge'], { to: 'purge_acknowledged' }, { actor: input.actor, detail: { acknowledgedPurge: true, performedBy: 'human', systemDeleted: false } });
+    if (!row) return null;
+    const ack = { id: `ack-${++this.seq}`, removalId: id, acknowledgedAt: this.now(), actor: input.actor, actorPrincipal: input.actorPrincipal ?? null, reason: input.reason, driveFileId: row.driveFileId, fileName: row.fileName, sizeBytesSnapshot: row.sizeBytes, reclaimedBytesReported: input.reclaimedBytesReported ?? null, reference: input.reference ?? null, absenceEvidence: input.absenceEvidence } as PurgeAckRecord;
+    if (this.acks.has(id)) throw new Error('unique violation: one acknowledgement per removal');
+    this.acks.set(id, ack);
+    return { record: row, ack };
+  }
+  async getPurgeAck(id: string) { return this.acks.get(id) ?? null; }
+  async listPurgeAcks(limit = 50) { return [...this.acks.values()].sort((a, b) => +b.acknowledgedAt - +a.acknowledgedAt).slice(0, limit); }
+  async reclaimed() {
+    const a = [...this.acks.values()];
+    return { items: a.length, bytes: a.reduce((n, x) => n + (x.reclaimedBytesReported ?? x.sizeBytesSnapshot ?? 0), 0), itemsWithUnknownSize: a.filter((x) => x.reclaimedBytesReported == null && x.sizeBytesSnapshot == null).length };
   }
   async stuck(olderThanSeconds: number) {
     void olderThanSeconds;

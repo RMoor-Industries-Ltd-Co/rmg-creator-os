@@ -25,7 +25,7 @@ export function registerRemovalRoutes(app: FastifyInstance, deps: RemovalRouteDe
   function authorize(action: RemovalAction, request: FastifyRequest, reply: FastifyReply) {
     const email = deps.sessionEmail(request);
     let stepUp: StepUpVerification | null = null;
-    if (action === 'approve_purge' || action === 'revoke_purge') {
+    if (action === 'approve_purge' || action === 'revoke_purge' || action === 'acknowledge_purge') {
       const raw = request.cookies?.[STEP_UP_COOKIE];
       stepUp = deps.stepUp.configured && email
         ? verifyStepUpCookie(raw, { secret: deps.stepUp.secret, sessionEmail: email, nowSeconds: nowSeconds(), maxAgeSeconds: deps.stepUp.maxAgeSeconds })
@@ -143,6 +143,32 @@ export function registerRemovalRoutes(app: FastifyInstance, deps: RemovalRouteDe
         return fail(reply, err);
       }
     });
+  // Founder + step-up. RECORDS that a human already purged an approved file (after absence is verified). Never deletes.
+  app.post<{ Params: { id: string }; Body: { reason?: unknown; reclaimedBytes?: unknown; reference?: unknown } }>('/admin/trash/:id/acknowledge-purge', async (request, reply) => {
+    const a = authorize('acknowledge_purge', request, reply);
+    if (!a) return reply;
+    try {
+      const b = request.body ?? {};
+      const res = await deps.service.acknowledgePurge(request.params.id, { email: a.actor, principal: a.principal }, {
+        reason: typeof b.reason === 'string' ? b.reason.slice(0, 500) : undefined,
+        reclaimedBytes: typeof b.reclaimedBytes === 'number' ? b.reclaimedBytes : b.reclaimedBytes === undefined || b.reclaimedBytes === null ? null : Number.NaN,
+        reference: typeof b.reference === 'string' ? b.reference : null
+      });
+      return { ok: true, removalId: res.record.id, state: res.record.state, acknowledgedAt: res.acknowledgement.acknowledgedAt, idempotent: res.idempotent, systemDeleted: false };
+    } catch (err) {
+      return fail(reply, err);
+    }
+  });
+
+  app.get<{ Querystring: { limit?: string } }>('/admin/trash/reclaimed', async (request, reply) => {
+    if (!authorize('inventory', request, reply)) return reply;
+    try {
+      return { acknowledgements: await deps.service.reclaimedList(request.query.limit ? Number(request.query.limit) : undefined) };
+    } catch (err) {
+      return fail(reply, err);
+    }
+  });
+
   labelRoute('hold', 'hold', 'recovery_hold');
   labelRoute('release', 'release', 'pending_review'); // from Recovery Hold back to Pending Review
   labelRoute('approve-for-purge', 'approve_purge', 'approved_for_purge'); // Founder + step-up; still only a label

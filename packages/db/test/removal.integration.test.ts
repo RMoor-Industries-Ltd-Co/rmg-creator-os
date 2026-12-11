@@ -209,6 +209,90 @@ d('recoverable removal — PostgreSQL store (migration 0025)', () => {
     expect((await store.stuck(3600)).map((r) => r.id)).toContain(record.id);
   });
 
+  describe('purge acknowledgements (a record of a human action)', () => {
+    const ackInput = (over = {}) => ({ actor: 'rahm@rmasters.group', actorPrincipal: 'rahm@business', reason: 'cleanup', reclaimedBytesReported: 1000, reference: 'ticket', absenceEvidence: { fileLookup: 'not_found' }, ...over });
+    async function approvedRemoval(size = 2048) {
+      const subject = await seedAsset();
+      const { record } = await store.claim(claim(subject));
+      await store.transition(record.id, ['requested'], { to: 'moving' }, { actor: 'a' });
+      const moved = await store.commitRemoved(record.id, ['moving'], { to: 'pending_review', driveFileId: subject.driveFileId, fileName: 'x.png', sizeBytes: size }, { actor: 'a' });
+      expect(moved?.state).toBe('pending_review');
+      const appr = await store.transition(record.id, ['pending_review'], { to: 'approved_for_purge' }, { actor: 'rahm' });
+      expect(appr?.state).toBe('approved_for_purge');
+      return { id: record.id, subject };
+    }
+
+    it('the state check admits purge_acknowledged and still has no purged/deleted/expired state', async () => {
+      const def = await pool.query(`select pg_get_constraintdef(oid) as d from pg_constraint where conname='removal_ledger_state_check'`);
+      expect(def.rows[0].d).toMatch(/purge_acknowledged/);
+      expect(def.rows[0].d).not.toMatch(/'(purged|deleted|expired|permanently[a-z_]*)'/i);
+    });
+
+    it('acknowledging is one atomic step: state + event + immutable ack row, snapshotting the ledger file facts', async () => {
+      const { id } = await approvedRemoval(2048);
+      const r = await store.acknowledgePurge(id, ackInput());
+      expect(r!.record.state).toBe('purge_acknowledged');
+      expect(r!.ack).toMatchObject({ removalId: id, actor: 'rahm@rmasters.group', actorPrincipal: 'rahm@business', reason: 'cleanup', sizeBytesSnapshot: 2048, reclaimedBytesReported: 1000 });
+      const ev = await pool.query(`select to_state, detail from removal_events where removal_id=$1 and to_state='purge_acknowledged'`, [id]);
+      expect(ev.rows[0].to_state).toBe('purge_acknowledged');
+      expect(ev.rows[0].detail).toMatchObject({ acknowledgedPurge: true, performedBy: 'human', systemDeleted: false });
+      expect((await store.getPurgeAck(id))!.id).toBe(r!.ack.id);
+    });
+
+    it('CAS: only an approved_for_purge item can be acknowledged — pending/hold/detached return null and write NO ack', async () => {
+      const subject = await seedAsset();
+      const { record } = await store.claim(claim(subject));
+      expect(await store.acknowledgePurge(record.id, ackInput())).toBeNull(); // 'requested'
+      const detachedSubject = await seedAsset();
+      const { record: det } = await store.claim(claim(detachedSubject, { outcome: 'detach', state: 'detached', reasonCode: 'external_reference' }));
+      expect(await store.acknowledgePurge(det.id, ackInput())).toBeNull();
+      expect(await store.getPurgeAck(record.id)).toBeNull();
+      expect(await store.getPurgeAck(det.id)).toBeNull();
+    });
+
+    it('CONCURRENT acknowledgements over 20 connections: exactly one winner, one ack row, one event', async () => {
+      const { id } = await approvedRemoval();
+      const res = await Promise.all(Array.from({ length: 20 }, (_, i) => store.acknowledgePurge(id, ackInput({ reason: `r${i}`, actor: `f${i}@x.test` }))));
+      expect(res.filter(Boolean)).toHaveLength(1);
+      expect((await pool.query(`select count(*)::int c from removal_purge_acks where removal_id=$1`, [id])).rows[0].c).toBe(1);
+      expect((await pool.query(`select count(*)::int c from removal_events where removal_id=$1 and to_state='purge_acknowledged'`, [id])).rows[0].c).toBe(1);
+    });
+
+    it('the ack table is IMMUTABLE: no update, delete or truncate; and unique per removal; reason must be non-blank', async () => {
+      const { id } = await approvedRemoval();
+      await store.acknowledgePurge(id, ackInput());
+      await expect(pool.query(`update removal_purge_acks set reason='tamper' where removal_id=$1`, [id])).rejects.toThrow(/immutable|append-only|never/i);
+      await expect(pool.query(`delete from removal_purge_acks where removal_id=$1`, [id])).rejects.toThrow(/immutable|append-only|never/i);
+      await expect(pool.query(`truncate removal_purge_acks`)).rejects.toThrow(/immutable|append-only|never/i);
+      await expect(pool.query(`insert into removal_purge_acks (removal_id, actor, reason, drive_file_id, absence_evidence) values ($1,'x','dupe','f','{}')`, [id])).rejects.toThrow(/unique|duplicate/i);
+      const { id: id2 } = await approvedRemoval();
+      await expect(store.acknowledgePurge(id2, ackInput({ reason: '  ' }))).rejects.toThrow();
+      expect((await store.get(id2))!.state).toBe('approved_for_purge'); // the failed insert rolled the transition back
+    });
+
+    it('the ledger row, its events and the tombstone survive; the subject stays claimed forever (no second removal)', async () => {
+      const { id, subject } = await approvedRemoval();
+      await store.acknowledgePurge(id, ackInput());
+      expect((await store.get(id))!.state).toBe('purge_acknowledged');
+      await expect(pool.query(`delete from removal_ledger where id=$1`, [id])).rejects.toThrow(/never deleted/);
+      const again = await store.claim(claim(subject));
+      expect(again.record.id).toBe(id); // still the one active removal: no new removal can be started for it
+    });
+
+    it('reclaimed(): reported bytes win, the ledger snapshot is the fallback, unknown sizes are flagged', async () => {
+      const before = await store.reclaimed();
+      const a = await approvedRemoval(100); await store.acknowledgePurge(a.id, ackInput({ reclaimedBytesReported: 7 }));
+      const b = await approvedRemoval(300); await store.acknowledgePurge(b.id, ackInput({ reclaimedBytesReported: null }));
+      const c = await approvedRemoval(0); await pool.query(`update removal_ledger set size_bytes=null where id=$1`, [c.id]);
+      await store.acknowledgePurge(c.id, ackInput({ reclaimedBytesReported: null }));
+      const after = await store.reclaimed();
+      expect(after.items - before.items).toBe(3);
+      expect(after.bytes - before.bytes).toBe(7 + 300);
+      expect(after.itemsWithUnknownSize - before.itemsWithUnknownSize).toBe(1);
+      expect((await store.listPurgeAcks(500)).length).toBeGreaterThanOrEqual(3);
+    });
+  });
+
   it('re-applying the migrations is idempotent', async () => {
     await expect(migrate(drizzle(pool), { migrationsFolder: MIGRATIONS })).resolves.toBeUndefined();
   });

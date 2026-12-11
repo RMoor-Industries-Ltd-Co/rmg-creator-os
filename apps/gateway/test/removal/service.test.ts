@@ -366,9 +366,10 @@ describe('review: Pending Review / Approved for Purge / Recovery Hold are LABELS
     expect(REVIEW_EDGES.filter((e) => e.founder).map((e) => `${e.from}->${e.to}`).sort()).toEqual(['approved_for_purge->pending_review', 'pending_review->approved_for_purge']);
   });
 
-  it('there is no way to express a purge: the service has no purge/delete/expire method', () => {
+  it('the service cannot PERFORM a purge: the only purge-named method RECORDS one and the Drive type has no way to delete', () => {
     const names = Object.getOwnPropertyNames(Object.getPrototypeOf(svc));
-    expect(names.filter((n) => /purge|delete|destroy|expire|empty|clean/i.test(n))).toEqual([]);
+    expect(names.filter((n) => /purge|delete|destroy|expire|empty|clean/i.test(n))).toEqual(['acknowledgePurge']);
+    // ...and acknowledgePurge only reads: proven behaviourally in purge.test.ts (no provider call except metadata/list).
   });
 
   it('a label move that failed mid-way converges on reconcile (the folder is the truth)', async () => {

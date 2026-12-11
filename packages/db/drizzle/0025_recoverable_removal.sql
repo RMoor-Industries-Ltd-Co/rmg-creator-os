@@ -7,8 +7,10 @@
 -- * removal_ledger — the write-ahead record of every removal (one ACTIVE removal per subject, enforced by a
 --   partial unique index, which is what makes concurrent removal safe and retries idempotent).
 -- * removal_events — append-only audit trail.
--- * Triggers make both tables structurally undeletable and the event trail immutable: a programming error or a
---   careless script cannot erase the evidence. Permanent deletion is a manual, human storage decision.
+-- * removal_purge_acks — append-only record that a HUMAN manually purged a file (Founder-only, after absence is verified).
+--   It records a completed action; nothing in this system performs a deletion.
+-- * Triggers make these tables structurally undeletable and immutable: a programming error or a careless script cannot
+--   erase the evidence. Permanent deletion is a manual, human storage decision.
 
 ALTER TABLE "assets" ADD COLUMN IF NOT EXISTS "origin" text;--> statement-breakpoint
 ALTER TABLE "assets" ADD COLUMN IF NOT EXISTS "removal_id" text;--> statement-breakpoint
@@ -44,14 +46,15 @@ CREATE TABLE IF NOT EXISTS "removal_ledger" (
   CONSTRAINT "removal_ledger_subject_type_check" CHECK ("subject_type" IN ('asset','video')),
   CONSTRAINT "removal_ledger_outcome_check" CHECK ("outcome" IN ('trash','detach','blocked')),
   CONSTRAINT "removal_ledger_state_check" CHECK ("state" IN
-    ('requested','moving','pending_review','approved_for_purge','recovery_hold','restoring','restored','detached','failed','blocked')),
-  -- There is deliberately no 'purged'/'deleted' state: nothing in this system can express one.
+    ('requested','moving','pending_review','approved_for_purge','recovery_hold','restoring','restored','detached','failed','blocked','purge_acknowledged')),
+  -- There is deliberately no 'purged'/'deleted'/'expired' state: nothing in this system can express that IT deleted
+  -- anything. 'purge_acknowledged' records a completed human action.
   CONSTRAINT "removal_ledger_reason_present" CHECK (length(btrim("reason")) > 0)
 );--> statement-breakpoint
 
 CREATE UNIQUE INDEX IF NOT EXISTS "removal_ledger_one_active_per_subject"
   ON "removal_ledger" ("subject_type","subject_id")
-  WHERE state IN ('requested','moving','pending_review','approved_for_purge','recovery_hold','restoring','detached');--> statement-breakpoint
+  WHERE state IN ('requested','moving','pending_review','approved_for_purge','recovery_hold','restoring','detached','purge_acknowledged');--> statement-breakpoint
 CREATE INDEX IF NOT EXISTS "removal_ledger_state_idx" ON "removal_ledger" ("state","state_changed_at");--> statement-breakpoint
 
 CREATE TABLE IF NOT EXISTS "removal_events" (
@@ -92,4 +95,37 @@ CREATE TRIGGER removal_ledger_no_truncate BEFORE TRUNCATE ON "removal_ledger"
   FOR EACH STATEMENT EXECUTE FUNCTION removal_forbid_delete();--> statement-breakpoint
 DROP TRIGGER IF EXISTS removal_events_no_truncate ON "removal_events";--> statement-breakpoint
 CREATE TRIGGER removal_events_no_truncate BEFORE TRUNCATE ON "removal_events"
-  FOR EACH STATEMENT EXECUTE FUNCTION removal_events_immutable();
+  FOR EACH STATEMENT EXECUTE FUNCTION removal_events_immutable();--> statement-breakpoint
+
+CREATE TABLE IF NOT EXISTS "removal_purge_acks" (
+  "id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+  "removal_id" text NOT NULL,
+  "acknowledged_at" timestamp with time zone DEFAULT now() NOT NULL,
+  "actor" text NOT NULL,
+  "actor_principal" text,
+  "reason" text NOT NULL,
+  "drive_file_id" text,
+  "file_name" text,
+  "size_bytes_snapshot" bigint,
+  "reclaimed_bytes_reported" bigint,
+  "reference" text,
+  "absence_evidence" jsonb NOT NULL,
+  CONSTRAINT "removal_purge_acks_removal_id_unique" UNIQUE ("removal_id"),
+  CONSTRAINT "removal_purge_acks_reason_present" CHECK (length(btrim("reason")) > 0),
+  CONSTRAINT "removal_purge_acks_bytes_nonneg" CHECK (("reclaimed_bytes_reported" IS NULL OR "reclaimed_bytes_reported" >= 0)
+    AND ("size_bytes_snapshot" IS NULL OR "size_bytes_snapshot" >= 0))
+);--> statement-breakpoint
+
+CREATE OR REPLACE FUNCTION removal_purge_acks_immutable() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'removal_purge_acks is append-only: % is not permitted', TG_OP
+    USING ERRCODE = 'restrict_violation';
+END
+$$;--> statement-breakpoint
+
+DROP TRIGGER IF EXISTS removal_purge_acks_no_change ON "removal_purge_acks";--> statement-breakpoint
+CREATE TRIGGER removal_purge_acks_no_change BEFORE UPDATE OR DELETE ON "removal_purge_acks"
+  FOR EACH ROW EXECUTE FUNCTION removal_purge_acks_immutable();--> statement-breakpoint
+DROP TRIGGER IF EXISTS removal_purge_acks_no_truncate ON "removal_purge_acks";--> statement-breakpoint
+CREATE TRIGGER removal_purge_acks_no_truncate BEFORE TRUNCATE ON "removal_purge_acks"
+  FOR EACH STATEMENT EXECUTE FUNCTION removal_purge_acks_immutable();

@@ -10,6 +10,8 @@ import { STEP_UP_REQUIRED_CODE } from '../stepup.js';
  *  - Removing, restoring, holding and reporting are reversible, so any allow-listed human may do them.
  *  - Marking an item "approved for purge" (or revoking that mark) is a Founder decision: it requires a mapped
  *    founder principal AND a fresh step-up. It still only MOVES a file between trash folders.
+ *  - Acknowledging a MANUAL purge is equally Founder + step-up. It records a deletion a human already performed; it
+ *    performs none.
  */
 
 export type RemovalAction =
@@ -20,10 +22,11 @@ export type RemovalAction =
   | 'release'
   | 'approve_purge'
   | 'revoke_purge'
+  | 'acknowledge_purge'
   | 'reconcile'
   | 'storage_check';
 
-export const FOUNDER_ACTIONS: ReadonlySet<RemovalAction> = new Set(['approve_purge', 'revoke_purge']);
+export const FOUNDER_ACTIONS: ReadonlySet<RemovalAction> = new Set(['approve_purge', 'revoke_purge', 'acknowledge_purge']);
 
 export interface AuthContext {
   /** Authenticated session email (already validated by the session guard), if any. */
