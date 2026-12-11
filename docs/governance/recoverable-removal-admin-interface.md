@@ -1,7 +1,6 @@
 # Recoverable removal — proposed administrative interface
 
-**Status: proposal. The HTTP API below is implemented and tested; the dashboard page is NOT built** (this phase changed no
-UI). Everything sits behind the existing human session guard; none of it is a worker/agent route.
+**Status: the HTTP API below is implemented and tested; the dashboard page is a SUBSEQUENT ENHANCEMENT and is NOT built** (the security correction does not wait on it; inventory, recovery, review and reclamation reporting are all available through the API and the runbook). Everything sits behind the existing human session guard; none of it is a worker/agent route.
 
 ## API (implemented)
 
@@ -14,11 +13,13 @@ UI). Everything sits behind the existing human session guard; none of it is a wo
 | `GET /admin/trash/storage-check` | Read-only verification of the configured folders | allow-listed human |
 | `POST /admin/trash/:id/restore` `{onCollision?: "rename"}` | Restore / reattach | allow-listed human |
 | `POST /admin/trash/:id/hold` · `…/release` | Pending Review ⇄ Recovery Hold | allow-listed human |
-| `POST /admin/trash/:id/approve-for-purge` · `…/revoke-approval` | Label + move to *Approved for Purge* (no deletion) | **Founder + step-up** |
+| `POST /admin/trash/:id/approve-for-purge` · `…/revoke-approval` | Label + move to *02_APPROVED_FOR_PURGE* (no deletion) | **Founder + step-up** |
+| `POST /admin/trash/:id/acknowledge-purge` `{reason, reclaimedBytes?, reference?}` | Record that a human already purged an approved file; verifies absence; never deletes | **Founder + step-up** |
+| `GET /admin/trash/reclaimed?limit=` | Immutable list of purge acknowledgements (storage reclamation report) | allow-listed human |
 | `POST /admin/trash/reconcile` | Converge DB to the provider; reads only | allow-listed human |
 
 There is deliberately **no** `DELETE /admin/trash/*`, no purge, no empty-trash, no expiry endpoint (asserted by tests: each
-returns 404).
+returns 404). `acknowledge-purge` *records* a human action: it only reads Drive.
 
 ## Proposed dashboard: "Managed Trash" (Admin)
 
@@ -47,4 +48,4 @@ Trash"* (outcome `trash`), *"Detached from this production — the original file
 refusal text (`blocked`). The dashboard already surfaces the server's `error` string, so refusals display today.
 
 ## Not in this phase
-The dashboard page, a post-manual-purge acknowledgement (contract §13), provisioning of the folders, and any live file movement.
+The dashboard page (it should add an *Acknowledge purge…* action, Founder + step-up, shown only for approved items, plus a *Reclaimed* tab), provisioning of the folders, and any live file movement.
