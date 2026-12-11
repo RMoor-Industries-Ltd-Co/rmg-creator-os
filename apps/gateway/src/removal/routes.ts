@@ -94,6 +94,10 @@ export function registerRemovalRoutes(app: FastifyInstance, deps: RemovalRouteDe
     try {
       const res = await deps.service.remove(type, request.params.id, { email: a.actor, principal: a.principal }, reasonOf(request));
       // Same `ok` shape the dashboard already expects, plus what actually happened.
+      // A record still in flight (another request is mid-move, or a crash left it for reconcile) is NOT "removed yet".
+      if (['requested', 'moving', 'restoring'].includes(res.removal.state)) {
+        return reply.code(202).send({ ok: false, pending: true, removalId: res.removal.id, outcome: res.outcome, state: res.removal.state, recoverable: true, idempotent: res.idempotent });
+      }
       return { ok: true, removalId: res.removal.id, outcome: res.outcome, state: res.removal.state, recoverable: res.recoverable, idempotent: res.idempotent };
     } catch (err) {
       return fail(reply, err);

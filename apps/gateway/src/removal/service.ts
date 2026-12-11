@@ -268,11 +268,16 @@ export class RemovalService {
     if (!(meta.parents.length === 1 && meta.parents[0] === dest)) {
       const moved = await this.moveAndVerify(rec.driveFileId, dest, meta.parents);
       if (moved === 'not_moved') throw new RemovalError(502, 'move_failed', 'the file could not be moved between trash folders');
-      if (moved === 'unknown') throw new RemovalError(502, 'move_unverified', 'the move could not be verified; it will be reconciled', { removalId });
+      if (moved === 'unknown') {
+        await this.realign(rec.id); // a racing reviewer may have left the file in two folders: put it where the ledger says
+        throw new RemovalError(502, 'move_unverified', 'the move could not be verified; it will be reconciled', { removalId });
+      }
     }
     const r = await this.commit(() => this.store.transition(rec.id, [rec.state as RemovalState], { to }, { actor: actor.email, detail: { label: to, founderDecision: edge.founder } }), rec.id);
     if (r) return r;
-    // Lost the compare-and-set: someone else changed this item first. Never report a label change that did not happen.
+    // Lost the compare-and-set: someone else changed this item first. Never report a label change that did not happen,
+    // and put the file back where the ledger (the winner) says it belongs.
+    await this.realign(rec.id);
     const now = await this.store.get(rec.id);
     if (now && now.state === to) return now;
     throw new RemovalError(409, 'concurrent_change', `this item changed state concurrently (now "${now?.state ?? 'unknown'}"); reload and retry`, { removalId: rec.id });
@@ -553,6 +558,29 @@ export class RemovalService {
       return await this.drive.getFileMetadata(id);
     } catch {
       return null;
+    }
+  }
+
+  /**
+   * Best effort, label folders only: make the file's location agree with the ledger's CURRENT state. The ledger is the
+   * authority (a Founder approval can only come from a Founder action), so this can move a file OUT of the approved folder
+   * but never into it unless the record really is approved. Never throws.
+   */
+  private async realign(removalId: string): Promise<void> {
+    try {
+      const trash = this.cfg.trash;
+      const rec = await this.store.get(removalId);
+      if (!trash || !rec || !rec.driveFileId || !isLabel(rec.state)) return;
+      const want = folderOf(trash, rec.state);
+      const p = await this.probe(rec.driveFileId);
+      if (p.kind !== 'found' || p.meta.providerTrashed) return;
+      const parents = p.meta.parents;
+      if (parents.length === 1 && parents[0] === want) return;
+      const managed = new Set([trash.pendingId, trash.approvedId, trash.holdId]);
+      if (!parents.every((x) => managed.has(x))) return; // somewhere outside trash: not ours to move
+      await this.moveAndVerify(rec.driveFileId, want, parents.filter((x) => x !== want));
+    } catch {
+      /* reconcile will report whatever is left */
     }
   }
 

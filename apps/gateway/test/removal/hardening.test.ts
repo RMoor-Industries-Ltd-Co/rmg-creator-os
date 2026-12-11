@@ -124,6 +124,8 @@ describe('label races and out-of-place files (M3)', () => {
     const e = await errOf(svc.review(rid, 'approved_for_purge', FOUNDER, { founderAuthorized: true }));
     expect([e.status, e.code]).toEqual([409, 'concurrent_change']);
     expect(store.ledger.get(rid)!.state).toBe('recovery_hold');
+    // the loser's stray move into the approved folder is undone: the file follows the ledger, never the other way round
+    expect(drive.parentsOf('file-a1')).toEqual([FOLDERS.hold]);
   });
 
   it('a trashed file with two parents, or in the provider\'s own trash, is reported — not ignored', async () => {
@@ -202,5 +204,39 @@ describe('configuration cannot make trash indistinguishable from live storage', 
   it('the shared B-roll LIBRARY folder is not an owned folder by default', () => {
     expect(loadRemovalConfig({ ...base, GDRIVE_BROLL_FOLDER_ID: 'broll' }).ownedFolderIds.has('broll')).toBe(false);
     expect(loadRemovalConfig({ ...base, GDRIVE_BROLL_FOLDER_ID: 'broll', GDRIVE_OWNED_FOLDER_IDS: 'broll' }).ownedFolderIds.has('broll')).toBe(true);
+  });
+});
+
+describe('a racing reviewer cannot leave a file in the approved folder without approval (M3)', () => {
+  it('two parents after a race: the unverified mover puts the file back where the ledger says', async () => {
+    owned();
+    const rid = (await svc.remove('asset', 'a1', ACTOR)).removal.id;
+    // a stale mover adds the approved folder while the file ALSO sits in hold (ledger: recovery_hold)
+    await store.transition(rid, ['pending_review'], { to: 'recovery_hold' }, { actor: 'racer' });
+    drive.files.get('file-a1')!.meta.parents = [FOLDERS.hold, FOLDERS.approved];
+    drive.moveIsSilentNoop = false;
+    const r = await svc.review(rid, 'pending_review', ACTOR); // the move re-parents from ALL current parents
+    expect(r.state).toBe('pending_review');
+    expect(drive.parentsOf('file-a1')).toEqual([FOLDERS.pending]);
+  });
+});
+
+describe('an in-flight removal is never presented as done', () => {
+  it('route-level: a retried DELETE on a record stuck in `moving` answers 202 pending, ok:false', async () => {
+    const { default: Fastify } = await import('fastify');
+    const { default: cookie } = await import('@fastify/cookie');
+    const { registerRemovalRoutes } = await import('../../src/removal/routes.js');
+    owned();
+    drive.throwAfterMove = true;
+    drive.afterMove = () => drive.failMetadataFor.add('file-a1');
+    await errOf(svc.remove('asset', 'a1', ACTOR));
+    drive.failMetadataFor.clear(); // Drive readable again, but nobody has reconciled yet
+    const app = Fastify();
+    await app.register(cookie);
+    registerRemovalRoutes(app, { service: svc, sessionEmail: () => 'editor@rmg.test', founderPrincipals: new Map(), stepUp: { secret: 's', maxAgeSeconds: 900, configured: true } });
+    await app.ready();
+    const r = await app.inject({ method: 'DELETE', url: '/assets/a1' });
+    expect(r.statusCode).toBe(202);
+    expect(r.json()).toMatchObject({ ok: false, pending: true, state: 'moving' });
   });
 });
