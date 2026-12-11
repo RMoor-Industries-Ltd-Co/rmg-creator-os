@@ -273,6 +273,11 @@ export class RemovalService {
     // production folder) is not ours to touch on a label change: refuse and leave it alone for a human.
     if (meta.providerTrashed) throw new RemovalError(409, 'file_in_provider_trash', 'the file is in the storage provider\'s own (auto-expiring) trash; restore it from there first', { removalId });
     const managed = new Set([trash.pendingId, trash.approvedId, trash.holdId]);
+    if (to === 'approved_for_purge') {
+      // Approving moves a file into the folder a human will later purge from: that folder must really be where it should be.
+      const problems = await this.trashProblems();
+      if (problems.length) throw new RemovalError(409, 'trash_unavailable', 'managed trash is not ready; nothing was moved. ' + problems.join('; '), { problems });
+    }
     if (meta.parents.length === 0 || !meta.parents.every((x) => managed.has(x))) {
       throw new RemovalError(409, 'not_in_trash', 'the file is no longer in managed trash (it was moved by hand); nothing was changed — reconcile and investigate', { removalId, parents: meta.parents });
     }
@@ -495,8 +500,9 @@ export class RemovalService {
 
     // Trashed items whose label disagrees with the folder they are actually in: the folder is the truth.
     if (trash) {
-      const items = await this.listAll({ states: [...TRASH_LABELS] });
-      for (const rec of items) {
+      const all = await this.listAll({ states: [...TRASH_LABELS] });
+      if (all.truncated) report.unresolved.push({ removalId: '*', state: 'pending_review', kind: 'inconsistent', why: 'more trashed records than one reconcile pass can examine; the oldest were not checked' });
+      for (const rec of all.items) {
         if (!rec.driveFileId) continue;
         const fp = await this.probe(rec.driveFileId);
         if (fp.kind === 'unknown') {
@@ -534,7 +540,9 @@ export class RemovalService {
     }
 
     // Detached records whose subject was never tombstoned (crash between the two writes): finish the tombstone.
-    const detached = await this.listAll({ states: ['detached'] });
+    const detachedAll = await this.listAll({ states: ['detached'] });
+    if (detachedAll.truncated) report.unresolved.push({ removalId: '*', state: 'detached', kind: 'inconsistent', why: 'more detached records than one reconcile pass can examine; the oldest were not checked' });
+    const detached = detachedAll.items;
     for (const rec of detached) {
       const subj = await this.store.loadSubject(rec.subjectType as RemovalSubjectType, rec.subjectId);
       if (subj && subj.removalId !== rec.id) {
@@ -561,16 +569,16 @@ export class RemovalService {
   }
 
   /** Every record matching the filter, page by page (reconciliation must never silently stop at the newest page). */
-  private async listAll(filter: Omit<ListFilter, 'cursor' | 'limit'>): Promise<LedgerRecord[]> {
-    const out: LedgerRecord[] = [];
+  private async listAll(filter: Omit<ListFilter, 'cursor' | 'limit'>): Promise<{ items: LedgerRecord[]; truncated: boolean }> {
+    const items: LedgerRecord[] = [];
     let cursor: string | undefined;
     for (let page = 0; page < 200; page++) {
       const r = await this.store.list({ ...filter, limit: 100, cursor });
-      out.push(...r.items);
-      if (!r.nextCursor) return out;
+      items.push(...r.items);
+      if (!r.nextCursor) return { items, truncated: false };
       cursor = r.nextCursor;
     }
-    return out;
+    return { items, truncated: true }; // reported by the caller: never a silent stop
   }
 
   /**

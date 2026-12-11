@@ -299,3 +299,15 @@ describe('Codex review findings (final head 7df848b)', () => {
     expect(drive.parentsOf('file-a1')).toEqual([FOLDERS.owned]);
   });
 });
+
+describe('approving requires a ready layout (security re-review)', () => {
+  it('a label folder reparented away from the trash root blocks a Founder approval from moving a file into it', async () => {
+    owned();
+    const rid = (await svc.remove('asset', 'a1', ACTOR)).removal.id;
+    drive.files.get(FOLDERS.approved)!.meta.parents = [FOLDERS.library];
+    const moves = drive.callsTo('moveFile').length;
+    expect((await errOf(svc.review(rid, 'approved_for_purge', FOUNDER, { founderAuthorized: true }))).code).toBe('trash_unavailable');
+    expect(drive.callsTo('moveFile')).toHaveLength(moves);
+    expect(drive.parentsOf('file-a1')).toEqual([FOLDERS.pending]);
+  });
+});

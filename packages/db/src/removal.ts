@@ -393,15 +393,21 @@ export function createPgRemovalStore(db: Database): RemovalStore {
       const conds = [];
       if (filter.states?.length) conds.push(inArray(removalLedger.state, filter.states));
       if (filter.subjectType) conds.push(eq(removalLedger.subjectType, filter.subjectType));
+      // Keyset paging at MILLISECOND precision on both sides: the cursor round-trips through a JS Date (ms) while PostgreSQL
+      // stores microseconds, so comparing raw values would skip rows that share the boundary millisecond.
+      const ms = sql`date_trunc('milliseconds', ${removalLedger.stateChangedAt})`;
       if (filter.cursor) {
         const [ts, id] = filter.cursor.split('|');
-        if (ts && id) conds.push(or(lt(removalLedger.stateChangedAt, new Date(ts)), and(eq(removalLedger.stateChangedAt, new Date(ts)), lt(removalLedger.id, id)))!);
+        if (ts && id) {
+          const iso = new Date(ts).toISOString();
+          conds.push(or(sql`${ms} < ${iso}::timestamptz`, and(sql`${ms} = ${iso}::timestamptz`, lt(removalLedger.id, id)))!);
+        }
       }
       const rows = await db
         .select()
         .from(removalLedger)
         .where(conds.length ? and(...conds) : undefined)
-        .orderBy(desc(removalLedger.stateChangedAt), desc(removalLedger.id))
+        .orderBy(desc(ms), desc(removalLedger.id))
         .limit(limit + 1);
       const items = rows.slice(0, limit);
       const last = items[items.length - 1];

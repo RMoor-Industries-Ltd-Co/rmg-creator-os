@@ -310,6 +310,26 @@ d('recoverable removal — PostgreSQL store (migration 0025)', () => {
     });
   });
 
+  it('keyset paging does not skip rows that share a millisecond (microsecond-precision timestamps)', async () => {
+    const ids: string[] = [];
+    for (let i = 0; i < 7; i++) {
+      const subject = await seedAsset();
+      const { record } = await store.claim(claim(subject, { outcome: 'detach', state: 'detached', reasonCode: 'external_reference' }));
+      ids.push(record.id);
+    }
+    // force one shared instant with sub-millisecond differences
+    await pool.query(`update removal_ledger set state_changed_at = timestamptz '2031-01-01 00:00:00.000100' + (random() * interval '0.0008 seconds') where id = any($1)`, [ids]);
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < 20; page++) {
+      const r = await store.list({ states: ['detached'], limit: 2, cursor });
+      seen.push(...r.items.map((x) => x.id).filter((id) => ids.includes(id)));
+      if (!r.nextCursor) break;
+      cursor = r.nextCursor;
+    }
+    expect([...new Set(seen)].sort()).toEqual([...ids].sort());
+  });
+
   it('re-applying the migrations is idempotent', async () => {
     await expect(migrate(drizzle(pool), { migrationsFolder: MIGRATIONS })).resolves.toBeUndefined();
   });
