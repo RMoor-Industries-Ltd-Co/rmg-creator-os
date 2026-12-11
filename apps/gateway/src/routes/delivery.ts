@@ -2,7 +2,7 @@
 // Ad Index issuance, My Poster approval, Final Cut re-upload, download package ZIP.
 
 import type { FastifyInstance } from 'fastify';
-import { and, desc, eq, sql } from '@rmg-creator-os/db';
+import { and, desc, eq, isNull, sql } from '@rmg-creator-os/db';
 import { tables } from '@rmg-creator-os/db';
 import type { Database } from '@rmg-creator-os/db';
 import type { MultipartFile } from '@fastify/multipart';
@@ -246,7 +246,7 @@ export function registerDeliveryRoutes(app: FastifyInstance, db: Database, drive
     const [prod] = await db.select().from(tables.productions).where(eq(tables.productions.id, request.params.id));
     if (!prod) return reply.code(404).send({ error: 'production not found' });
 
-    const videos = await db.select().from(tables.videos).where(eq(tables.videos.productionId, prod.id));
+    const videos = await db.select().from(tables.videos).where(and(eq(tables.videos.productionId, prod.id), isNull(tables.videos.removalId)));
     const posts  = await db.select().from(tables.posts).where(eq(tables.posts.productionId, prod.id));
 
     const aroll = videos.find((v) => v.source === 'heygen' && (v.config as Record<string, unknown>)?.aroll && v.status === 'completed');

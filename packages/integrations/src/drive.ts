@@ -17,6 +17,28 @@ export interface DriveDownload {
   mimeType: string;
 }
 
+export interface DriveFileMeta {
+  id: string;
+  name: string;
+  mimeType: string;
+  /** Drive reports size as a string and omits it for native Google documents. */
+  sizeBytes: number | null;
+  md5Checksum: string | null;
+  parents: string[];
+  /** True when the PROVIDER's own expiring trash holds it — we never use that mechanism and treat it as an anomaly. */
+  providerTrashed: boolean;
+  ownerEmail: string | null;
+  capabilities: { canEdit: boolean; canAddChildren: boolean; canMoveItemWithinDrive: boolean };
+}
+
+export interface DrivePermission {
+  id: string;
+  type: string;
+  role: string;
+  emailAddress?: string;
+  domain?: string;
+}
+
 export interface DriveClient {
   uploadFromUrl(opts: {
     url: string;
@@ -31,7 +53,14 @@ export interface DriveClient {
     mimeType?: string;
   }): Promise<DriveUploadResult>;
   download(fileId: string): Promise<DriveDownload>;
-  deleteFile(fileId: string): Promise<void>;
+  // NOTE: there is deliberately NO deleteFile. Permanent deletion is a manual, Founder-authorized storage
+  // decision (recoverable-removal policy, issue #91) and must not be expressible through this client.
+  /** Read-only metadata; null when the file does not exist. Used to preflight removal and to verify a move. */
+  getFileMetadata(fileId: string): Promise<DriveFileMeta | null>;
+  /** Read-only permissions of a file (snapshotted before a move so a restore can be checked for drift). */
+  listPermissions(fileId: string): Promise<DrivePermission[]>;
+  /** Move = re-parent only (add one parent, remove others). Never uses the provider's expiring trash, never deletes. */
+  moveFile(fileId: string, opts: { addParent: string; removeParents: string[] }): Promise<void>;
   listFolder(folderId: string): Promise<Array<{ id: string; name: string; mimeType: string; thumbnailLink?: string }>>;
   readText(fileId: string, mimeType: string): Promise<string>;
   createFolder(name: string, parentId: string): Promise<string>;
@@ -123,15 +152,60 @@ export function createDriveClient(cfg: DriveConfig): DriveClient {
       };
     },
 
-    async deleteFile(fileId) {
+    async getFileMetadata(fileId) {
       const token = await getToken();
+      const fields = 'id,name,mimeType,size,md5Checksum,parents,trashed,owners(emailAddress),capabilities(canEdit,canAddChildren,canMoveItemWithinDrive)';
       const res = await fetch(
-        `https://www.googleapis.com/drive/v3/files/${fileId}?supportsAllDrives=true`,
-        { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } }
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?supportsAllDrives=true&fields=${encodeURIComponent(fields)}`,
+        { headers: { Authorization: `Bearer ${token}` } }
       );
-      if (!res.ok && res.status !== 404) {
-        throw new Error(`Drive delete failed (${res.status})`);
-      }
+      if (res.status === 404) return null;
+      if (!res.ok) throw new Error(`Drive metadata failed (${res.status})`);
+      const r = (await res.json()) as {
+        id: string; name: string; mimeType: string; size?: string; md5Checksum?: string; parents?: string[]; trashed?: boolean;
+        owners?: Array<{ emailAddress?: string }>;
+        capabilities?: { canEdit?: boolean; canAddChildren?: boolean; canMoveItemWithinDrive?: boolean };
+      };
+      return {
+        id: r.id,
+        name: r.name,
+        mimeType: r.mimeType,
+        sizeBytes: r.size !== undefined && !Number.isNaN(Number(r.size)) ? Number(r.size) : null,
+        md5Checksum: r.md5Checksum ?? null,
+        parents: r.parents ?? [],
+        providerTrashed: r.trashed === true,
+        ownerEmail: r.owners?.[0]?.emailAddress ?? null,
+        capabilities: {
+          canEdit: r.capabilities?.canEdit === true,
+          canAddChildren: r.capabilities?.canAddChildren === true,
+          canMoveItemWithinDrive: r.capabilities?.canMoveItemWithinDrive === true
+        }
+      };
+    },
+
+    async listPermissions(fileId) {
+      const token = await getToken();
+      const fields = 'permissions(id,type,role,emailAddress,domain)';
+      const res = await fetch(
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/permissions?supportsAllDrives=true&fields=${encodeURIComponent(fields)}`,
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      if (!res.ok) throw new Error(`Drive permissions failed (${res.status})`);
+      const r = (await res.json()) as { permissions?: DrivePermission[] };
+      return (r.permissions ?? []).map((p) => ({ id: p.id, type: p.type, role: p.role, emailAddress: p.emailAddress, domain: p.domain }));
+    },
+
+    async moveFile(fileId, opts) {
+      // A re-parent is a metadata PATCH: the bytes, the file id and its explicit permissions are untouched.
+      const token = await getToken();
+      const params = new URLSearchParams({ supportsAllDrives: 'true', fields: 'id,parents', addParents: opts.addParent });
+      if (opts.removeParents.length) params.set('removeParents', opts.removeParents.join(','));
+      const res = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?${params}`, {
+        method: 'PATCH',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: '{}'
+      });
+      if (!res.ok) throw new Error(`Drive move failed (${res.status})`);
     },
 
     async listFolder(folderId) {

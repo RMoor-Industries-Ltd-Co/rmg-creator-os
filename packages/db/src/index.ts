@@ -3,7 +3,7 @@ export type { Database } from './client.js';
 export { runMigrations } from './migrate.js';
 export * as tables from './schema.js';
 // Re-export common query helpers so services don't depend on drizzle-orm directly.
-export { and, asc, desc, eq, or, sql } from 'drizzle-orm';
+export { and, asc, desc, eq, isNull, or, sql } from 'drizzle-orm';
 export {
   enqueueJob,
   claimNextJob,
@@ -43,3 +43,25 @@ export type {
 } from './legacyApprovalBackfill.js';
 export { recordWorkflowTransition } from './transitions.js';
 export type { RecordWorkflowTransitionInput, PrincipalKind } from './transitions.js';
+
+export {
+  createPgRemovalStore,
+  ACTIVE_STATES as REMOVAL_ACTIVE_STATES,
+  TRASHED_STATES as REMOVAL_TRASHED_STATES
+} from './removal.js';
+export type {
+  RemovalStore,
+  RemovalState,
+  RemovalOutcome,
+  RemovalSubject,
+  RemovalSubjectType,
+  LedgerRecord,
+  RemovalEventRecord,
+  Dependent,
+  DependentSet,
+  ClaimInput,
+  TransitionPatch,
+  EventInput,
+  ListFilter,
+  UsageRow
+} from './removal.js';

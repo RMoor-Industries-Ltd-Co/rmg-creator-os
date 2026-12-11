@@ -1,4 +1,5 @@
-import { pgTable, text, timestamp, jsonb, pgEnum, real, boolean, uuid, integer, bigint } from 'drizzle-orm/pg-core';
+import { pgTable, text, timestamp, jsonb, pgEnum, real, boolean, uuid, integer, bigint, uniqueIndex, index } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
 import type { InputKind, JobInput, OutputKind, RecipeStep } from '@rmg-creator-os/types';
 
 export const adIndexStatusEnum = pgEnum('ad_index_status', ['draft', 'approved', 'published', 'archived']);
@@ -111,6 +112,14 @@ export const assets = pgTable('assets', {
   driveFileId: text('drive_file_id'),
   driveLink: text('drive_link'),
   status: text('status').notNull().default('stored'),
+  /** Recoverable removal (migration 0025). Who made the file: 'uploaded' | 'generated' (this app created it in
+   *  a production-owned folder) | 'attached' (a reference to a file this production did NOT create, e.g. a
+   *  library original). NULL = legacy/unknown and is NEVER treated as production-owned, so removal can only
+   *  detach it and never moves its bytes. */
+  origin: text('origin'),
+  /** Tombstone pointer (0025). Non-null = this row has been removed from its production (recoverably); the row
+   *  itself is never deleted. Restoring clears it. */
+  removalId: text('removal_id'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull()
 });
 
@@ -216,10 +225,78 @@ export const videos = pgTable('videos', {
   driveLink: text('drive_link'),
   source: text('source').notNull().default('heygen'), // heygen | higgsfield
   approved: boolean('approved').notNull().default(false),
+  /** Tombstone pointer (migration 0025): non-null = discarded recoverably; the row is never deleted. */
+  removalId: text('removal_id'),
   config: jsonb('config').$type<Record<string, unknown>>(), // tweak settings used for this render
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull()
 });
+
+/**
+ * Recoverable removal (migration 0025; issue #91; docs/governance/recoverable-removal-contract.md).
+ *
+ * The ledger is the single source of truth for every removal. A row is written BEFORE any provider call
+ * (write-ahead), so a crash at any point leaves a record that reconciliation can finish or roll back.
+ * Rows are NEVER deleted (a trigger forbids it) — a removed subject keeps a tombstone.
+ *
+ * States: requested -> moving -> pending_review | approved_for_purge | recovery_hold  (bytes moved to managed trash)
+ *         detached                                   (reference detached; bytes untouched)
+ *         restoring -> restored ;  failed ;  blocked
+ * NO state means "purged": permanent deletion is manual, human, outside this system.
+ */
+export const removalLedger = pgTable(
+  'removal_ledger',
+  {
+    id: text('id').primaryKey(),
+    subjectType: text('subject_type').notNull(), // 'asset' | 'video'
+    subjectId: text('subject_id').notNull(),
+    productionId: text('production_id'),
+    outcome: text('outcome').notNull(), // 'trash' | 'detach' | 'blocked'
+    state: text('state').notNull(),
+    reason: text('reason').notNull(), // free text from the operator
+    reasonCode: text('reason_code'), // machine classification of WHY this outcome was chosen
+    actor: text('actor').notNull(), // authenticated session email
+    actorPrincipal: text('actor_principal'), // mapped founder principal, when the actor is one
+    driveFileId: text('drive_file_id'),
+    fileName: text('file_name'),
+    mimeType: text('mime_type'),
+    sizeBytes: bigint('size_bytes', { mode: 'number' }),
+    contentMd5: text('content_md5'), // provider-reported hash where available (never relied on as identity)
+    driveOwner: text('drive_owner'),
+    originalParentIds: jsonb('original_parent_ids').$type<string[]>().notNull().default([]),
+    trashFolderId: text('trash_folder_id'),
+    permissionsSnapshot: jsonb('permissions_snapshot').$type<Record<string, unknown>[]>(),
+    dependents: jsonb('dependents').$type<Record<string, unknown>[]>().notNull().default([]),
+    subjectSnapshot: jsonb('subject_snapshot').$type<Record<string, unknown>>(), // copy of the removed row, for forensics/restore
+    lastError: text('last_error'),
+    requestedAt: timestamp('requested_at', { withTimezone: true }).defaultNow().notNull(),
+    stateChangedAt: timestamp('state_changed_at', { withTimezone: true }).defaultNow().notNull(),
+    restoredAt: timestamp('restored_at', { withTimezone: true }),
+    restoredBy: text('restored_by')
+  },
+  (t) => [
+    // At most ONE active removal per subject: this is what makes concurrent removal safe and retries idempotent.
+    uniqueIndex('removal_ledger_one_active_per_subject')
+      .on(t.subjectType, t.subjectId)
+      .where(sql`state in ('requested','moving','pending_review','approved_for_purge','recovery_hold','restoring','detached')`),
+    index('removal_ledger_state_idx').on(t.state, t.stateChangedAt)
+  ]
+);
+
+/** Append-only audit trail of every transition (a trigger forbids UPDATE and DELETE). */
+export const removalEvents = pgTable(
+  'removal_events',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    removalId: text('removal_id').notNull(),
+    at: timestamp('at', { withTimezone: true }).defaultNow().notNull(),
+    actor: text('actor').notNull(),
+    fromState: text('from_state'),
+    toState: text('to_state').notNull(),
+    detail: jsonb('detail').$type<Record<string, unknown>>().notNull().default({})
+  },
+  (t) => [index('removal_events_removal_idx').on(t.removalId, t.at)]
+);
 
 export const productionJobStatus = pgEnum('production_job_status', [
   'queued',

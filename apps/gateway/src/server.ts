@@ -29,7 +29,7 @@ import {
   type PostizPostInput
 } from './postiz.js';
 import { checkDeliveryApproval } from './approval.js';
-import { and, backfillLegacyApprovals, createDb, desc, eq, enqueueJob, runMigrations, sql, tables } from '@rmg-creator-os/db';
+import { and, backfillLegacyApprovals, createDb, createPgRemovalStore, desc, eq, enqueueJob, isNull, runMigrations, sql, tables } from '@rmg-creator-os/db';
 import {
   assertCookieSecret,
   isEmailAllowed,
@@ -69,6 +69,9 @@ import { registerWorkerRoutes, startWorkerTicker } from './worker.js';
 import { isWorkerRoute } from './workerAuth.js';
 import { registerQueueRoutes } from './routes/queue.js';
 import { registerDeliveryRoutes } from './routes/delivery.js';
+import { loadRemovalConfig } from './removal/config.js';
+import { RemovalService, type RemovalDrive } from './removal/service.js';
+import { registerRemovalRoutes } from './removal/routes.js';
 import { registerAtelierBrollRoutes } from './routes/atelier_broll.js';
 import Fastify from 'fastify';
 import { Redis } from 'ioredis';
@@ -497,7 +500,7 @@ app.post<{
 
 // List recorded videos, newest first.
 app.get('/heygen/videos', async () =>
-  db.select().from(tables.videos).orderBy(desc(tables.videos.createdAt))
+  db.select().from(tables.videos).where(isNull(tables.videos.removalId)).orderBy(desc(tables.videos.createdAt)) // removed (tombstoned) renders stay out of the list
 );
 
 type VideoRecord = typeof tables.videos.$inferSelect;
@@ -557,7 +560,7 @@ async function saveHiggsfieldToDrive(row: VideoRecord): Promise<VideoRecord> {
 // Fetch one recorded video; refresh its status (HeyGen or Higgsfield) if still in
 // progress, then ensure it's archived to Drive.
 app.get<{ Params: { id: string } }>('/heygen/videos/:id', async (request, reply) => {
-  const [row] = await db.select().from(tables.videos).where(eq(tables.videos.id, request.params.id));
+  const [row] = await db.select().from(tables.videos).where(and(eq(tables.videos.id, request.params.id), isNull(tables.videos.removalId)));
   if (!row) return reply.code(404).send({ error: 'video not found' });
 
   // Custom/final renders update in-place (ffmpeg job); stock clips are already final.
@@ -871,6 +874,7 @@ app.post<{
         driveFileId: fileId,
         driveLink: webViewLink ?? null,
         status: 'stored',
+        origin: 'generated', // this app created the file in its own audio folder (recoverable-removal provenance)
         createdAt: new Date()
       })
       .returning();
@@ -939,6 +943,7 @@ app.post<{ Params: { id: string } }>('/productions/:id/assets', async (request, 
           driveFileId: fileId,
           driveLink: webViewLink ?? null,
           status: 'stored',
+          origin: 'uploaded', // the app's own Drive copy of an operator upload
           createdAt: new Date()
         })
         .returning();
@@ -963,13 +968,13 @@ app.get<{ Params: { id: string } }>('/productions/:id/assets', async (request) =
   db
     .select()
     .from(tables.assets)
-    .where(eq(tables.assets.productionId, request.params.id))
+    .where(and(eq(tables.assets.productionId, request.params.id), isNull(tables.assets.removalId)))
     .orderBy(desc(tables.assets.createdAt))
 );
 
 // Stream an asset's bytes (so the dashboard can show private Drive images inline).
 app.get<{ Params: { assetId: string } }>('/assets/:assetId/raw', async (request, reply) => {
-  const [row] = await db.select().from(tables.assets).where(eq(tables.assets.id, request.params.assetId));
+  const [row] = await db.select().from(tables.assets).where(and(eq(tables.assets.id, request.params.assetId), isNull(tables.assets.removalId)));
   if (!row || !row.driveFileId) return reply.code(404).send({ error: 'asset not found' });
   if (!drive) return reply.code(503).send({ error: 'Drive not configured' });
   try {
@@ -995,20 +1000,7 @@ app.get<{ Params: { fileId: string } }>('/assets/drive-thumb/:fileId', async (re
   }
 });
 
-// Remove an asset (deletes the Drive file too).
-app.delete<{ Params: { assetId: string } }>('/assets/:assetId', async (request, reply) => {
-  const [row] = await db.select().from(tables.assets).where(eq(tables.assets.id, request.params.assetId));
-  if (!row) return reply.code(404).send({ error: 'asset not found' });
-  if (drive && row.driveFileId) {
-    try {
-      await drive.deleteFile(row.driveFileId);
-    } catch (err) {
-      app.log.warn({ err, id: row.id }, 'Drive delete failed (removing record anyway)');
-    }
-  }
-  await db.delete(tables.assets).where(eq(tables.assets.id, row.id));
-  return { ok: true };
-});
+// DELETE /assets/:id is now recoverable removal — see ./removal/routes.ts (it never deletes a Drive file).
 
 // List the central brand-asset library (a shared Drive folder).
 app.get('/assets/library', async (_request, reply) => {
@@ -1029,6 +1021,12 @@ app.post<{
 }>('/productions/:id/assets/attach', async (request, reply) => {
   const { driveFileId, fileName, mimeType } = request.body;
   if (!driveFileId || !fileName) return reply.code(400).send({ error: 'driveFileId and fileName required' });
+  // An attached file is a reference to something this production did NOT create (a library original). Attach only
+  // once removal protection is verified, so a later "remove" can only detach it and can never touch its bytes.
+  const protection = await removalService.protectionStatus(drive);
+  if (!protection.verified) {
+    return reply.code(503).send({ error: 'removal protection is not verified; attaching originals is disabled', code: 'removal_protection_unverified', checks: protection.checks });
+  }
   const [prod] = await db.select().from(tables.productions).where(eq(tables.productions.id, request.params.id));
   if (!prod) return reply.code(404).send({ error: 'production not found' });
   const [row] = await db
@@ -1044,6 +1042,7 @@ app.post<{
       driveFileId,
       driveLink: null,
       status: 'stored',
+      origin: 'attached', // a reference, never ours to move or delete
       createdAt: new Date()
     })
     .returning();
@@ -1138,7 +1137,7 @@ app.get<{ Params: { id: string } }>('/productions/:id/videos', async (request) =
   db
     .select()
     .from(tables.videos)
-    .where(eq(tables.videos.productionId, request.params.id))
+    .where(and(eq(tables.videos.productionId, request.params.id), isNull(tables.videos.removalId)))
     .orderBy(desc(tables.videos.createdAt))
 );
 
@@ -1572,7 +1571,7 @@ app.post<{
     const imgs = await db
       .select()
       .from(tables.assets)
-      .where(and(eq(tables.assets.productionId, row.id), eq(tables.assets.kind, 'image')))
+      .where(and(eq(tables.assets.productionId, row.id), eq(tables.assets.kind, 'image'), isNull(tables.assets.removalId)))
       .orderBy(tables.assets.createdAt);
     imageAssetIds = imgs.map((a) => a.id);
   }
@@ -1629,7 +1628,7 @@ app.post<{
 
 // Stream a stored video's bytes from Drive (custom renders live only in Drive).
 app.get<{ Params: { id: string } }>('/videos/:id/raw', async (request, reply) => {
-  const [row] = await db.select().from(tables.videos).where(eq(tables.videos.id, request.params.id));
+  const [row] = await db.select().from(tables.videos).where(and(eq(tables.videos.id, request.params.id), isNull(tables.videos.removalId)));
   if (!row) return reply.code(404).send({ error: 'video not found' });
   // Named download so offsite editing (CapCut/Descript) gets meaningful filenames. Serve the
   // Drive copy when present, else proxy the provider URL (higgsfield/stock only carry videoUrl).
@@ -1672,7 +1671,7 @@ app.get<{ Params: { id: string } }>('/productions/:id/clips', async (request) =>
   const rows = await db
     .select()
     .from(tables.videos)
-    .where(eq(tables.videos.productionId, request.params.id))
+    .where(and(eq(tables.videos.productionId, request.params.id), isNull(tables.videos.removalId)))
     .orderBy(desc(tables.videos.createdAt));
   const KIND: Record<string, string> = {
     heygen: 'A-Roll',
@@ -1781,6 +1780,7 @@ async function hostVoiceTrack(
       driveFileId: up.fileId,
       driveLink: up.webViewLink ?? null,
       status: 'stored',
+      origin: 'generated',
       createdAt: new Date()
     })
     .returning();
@@ -1885,10 +1885,10 @@ app.post<{ Params: { id: string } }>('/productions/:id/archive', async (request,
     );
     const folderId = existing?.id ?? (await drive.createFolder(base, GDRIVE_VIDEO_FOLDER_ID));
 
-    const vids = await db.select().from(tables.videos).where(eq(tables.videos.productionId, p.id));
+    const vids = await db.select().from(tables.videos).where(and(eq(tables.videos.productionId, p.id), isNull(tables.videos.removalId)));
     const aroll = vids.filter((v) => v.source === 'heygen' && (v.config as { aroll?: boolean })?.aroll && v.status === 'completed').sort((a, b) => (b.approved ? 1 : 0) - (a.approved ? 1 : 0))[0];
     const final = vids.filter((v) => v.source === 'final' && v.status === 'completed').sort((a, b) => +new Date(b.updatedAt) - +new Date(a.updatedAt))[0];
-    const audioAssets = await db.select().from(tables.assets).where(and(eq(tables.assets.productionId, p.id), eq(tables.assets.kind, 'audio')));
+    const audioAssets = await db.select().from(tables.assets).where(and(eq(tables.assets.productionId, p.id), eq(tables.assets.kind, 'audio'), isNull(tables.assets.removalId)));
     const voice = audioAssets.sort((a, b) => +new Date(b.createdAt) - +new Date(a.createdAt))[0];
 
     const out: Record<string, unknown> = { folder: `https://drive.google.com/drive/folders/${folderId}` };
@@ -2266,20 +2266,7 @@ app.post<{ Params: { id: string } }>('/videos/:id/approve', async (request, repl
   return updated;
 });
 
-// Discard a render (rejected take) — removes the record + its Drive copy.
-app.delete<{ Params: { id: string } }>('/videos/:id', async (request, reply) => {
-  const [row] = await db.select().from(tables.videos).where(eq(tables.videos.id, request.params.id));
-  if (!row) return reply.code(404).send({ error: 'video not found' });
-  if (drive && row.driveFileId) {
-    try {
-      await drive.deleteFile(row.driveFileId);
-    } catch (err) {
-      app.log.warn({ err, id: row.id }, 'Drive delete failed (removing record anyway)');
-    }
-  }
-  await db.delete(tables.videos).where(eq(tables.videos.id, row.id));
-  return { ok: true };
-});
+// DELETE /videos/:id is now recoverable removal — see ./removal/routes.ts (it never deletes a Drive file).
 
 // --- My Poster cockpit (Post step): brand defaults, post packages, ALLIE suggest ---
 
@@ -2423,7 +2410,7 @@ app.post<{ Params: { id: string }; Body: { platforms?: string[]; type?: 'draft' 
     }
 
     // The final video for this production (the rendered cut), public for Postiz to fetch.
-    const vids = await db.select().from(tables.videos).where(eq(tables.videos.productionId, id));
+    const vids = await db.select().from(tables.videos).where(and(eq(tables.videos.productionId, id), isNull(tables.videos.removalId)));
     const completed = vids.filter((v) => v.status === 'completed');
     const finalVid =
       completed.filter((v) => v.source === 'final').sort((a, b) => +new Date(b.updatedAt) - +new Date(a.updatedAt))[0] ??
@@ -2887,6 +2874,43 @@ if (workerTicker) {
 registerQueueRoutes(app, db);
 // Atelier delivery — Ad Index, My Poster approval, Final Cut re-upload, download package.
 registerDeliveryRoutes(app, db, drive as Parameters<typeof registerDeliveryRoutes>[2]);
+
+// --- Recoverable removal (issue #91) ----------------------------------------------------------------------------
+// Replaces the old destructive DELETE /assets/:id and DELETE /videos/:id. Nothing here can delete a Drive file or a
+// record: bytes are moved to managed trash only when this app positively owns them; everything else is detached.
+const REMOVAL_CONFIG = loadRemovalConfig(process.env as Record<string, string | undefined>);
+// With Drive unconfigured there is nothing to move: removal degrades to DETACH-ONLY.
+const NO_DRIVE_FOR_REMOVAL: RemovalDrive = {
+  getFileMetadata: async () => null,
+  listPermissions: async () => [],
+  moveFile: async () => {
+    throw new Error('Drive not configured');
+  },
+  listFolder: async () => [],
+  updateFile: async () => {
+    throw new Error('Drive not configured');
+  }
+};
+const removalService = new RemovalService({
+  store: createPgRemovalStore(db),
+  drive: (drive as RemovalDrive | null) ?? NO_DRIVE_FOR_REMOVAL,
+  config: REMOVAL_CONFIG,
+  log: (msg, extra) => app.log.warn(extra ?? {}, msg)
+});
+app.log.info({ managedTrashConfigured: REMOVAL_CONFIG.trash !== null }, 'recoverable removal ready (detach-only until managed trash is configured)');
+registerRemovalRoutes(app, {
+  service: removalService,
+  sessionEmail: (request) => {
+    if (!AUTH_ENABLED) return 'auth-disabled@local'; // dev only; Founder-only actions still need a mapped principal + step-up
+    const raw = request.cookies?.[SESSION_COOKIE];
+    const un = raw ? request.unsignCookie(raw) : null;
+    return un?.valid && un.value ? un.value : undefined;
+  },
+  founderPrincipals: FOUNDER_PRINCIPALS,
+  stepUp: { secret: STEP_UP_COOKIE_SECRET, maxAgeSeconds: STEP_UP_MAX_AGE_SECONDS, configured: STEP_UP_CONFIGURED }
+});
+
+
 // Atelier B-Roll — scene-based AI video generation.
 registerAtelierBrollRoutes(app, db);
 
