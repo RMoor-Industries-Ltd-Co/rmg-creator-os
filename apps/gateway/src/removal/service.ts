@@ -209,6 +209,10 @@ export class RemovalService {
     const origin = originals[0]!;
     const alreadyBack = meta.parents.includes(origin) && meta.parents.length === 1;
     // Only a file that is still in managed trash is restored by moving; anything else is not where the ledger says.
+    // Without trash configuration that cannot be verified, so a move is refused (reattaching an already-returned file needs none).
+    if (!alreadyBack && !this.cfg.trash) {
+      throw await revert(new RemovalError(503, 'trash_not_configured', 'managed trash is not configured, so the file\'s current location cannot be verified; nothing was moved'));
+    }
     if (!alreadyBack && this.cfg.trash && !labelOfFolder(this.cfg.trash, meta.parents)) {
       throw await revert(new RemovalError(409, 'not_in_trash', 'the file is no longer in managed trash (it was moved by hand); reconcile and investigate before restoring', { parents: meta.parents }));
     }
@@ -474,8 +478,9 @@ export class RemovalService {
             const r = await this.store.transition(rec.id, [state], { to: 'failed', lastError: 'move was never performed (file still at original location)' }, { actor: 'reconciler', detail: { reconciled: true } });
             if (r) report.repaired.push({ removalId: rec.id, from: state, to: 'failed', why: 'file never left its original location' });
           } else if (!meta) {
-            const r = await this.store.transition(rec.id, [state], { to: 'failed', lastError: 'file not found at the provider' }, { actor: 'reconciler', detail: { reconciled: true } });
-            if (r) report.repaired.push({ removalId: rec.id, from: state, to: 'failed', why: 'file not found' });
+            // The move may well have happened (the commit failed AFTER it) and the file has since vanished: an absent file does
+            // NOT show the removal had no effect. Leave the record open and report the loss; a human investigates.
+            report.unresolved.push({ removalId: rec.id, state, kind: 'unexpected_missing', why: 'file not found at the provider while its removal was unfinished; not closed — investigate (it may have been moved to trash and then lost)' });
           } else report.unresolved.push({ removalId: rec.id, state, kind: 'inconsistent', why: 'file is in an unexpected location' });
         } else if (state === 'restoring') {
           if (origin && meta?.parents.includes(origin)) {

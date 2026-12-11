@@ -311,3 +311,29 @@ describe('approving requires a ready layout (security re-review)', () => {
     expect(drive.parentsOf('file-a1')).toEqual([FOLDERS.pending]);
   });
 });
+
+describe('Codex review findings (head 5db6151)', () => {
+  it('a record left in `moving` whose file then vanishes is an unexpected loss — never closed as a clean failure', async () => {
+    owned();
+    store.failNextCommit = true; // the provider move succeeded; the database commit failed
+    await errOf(svc.remove('asset', 'a1', ACTOR));
+    const id = [...store.ledger.keys()][0]!;
+    drive.purgeManually('file-a1');
+    const rep = await svc.reconcile();
+    expect(store.ledger.get(id)!.state).toBe('moving'); // stays open
+    expect(rep.repaired).toEqual([]);
+    expect(rep.unresolved).toEqual([expect.objectContaining({ removalId: id, kind: 'unexpected_missing' })]);
+  });
+
+  it('restore cannot pull a file out of an arbitrary folder when trash configuration is unavailable', async () => {
+    owned();
+    const rid = (await svc.remove('asset', 'a1', ACTOR)).removal.id;
+    drive.files.get('file-a1')!.meta.parents = [FOLDERS.library]; // moved out of trash by hand
+    const noTrash = new RemovalService({ store, drive, config: makeConfig({ trash: null }), newId: () => 'x' });
+    const moves = drive.callsTo('moveFile').length;
+    expect((await errOf(noTrash.restore(rid, ACTOR))).code).toBe('trash_not_configured');
+    expect(drive.callsTo('moveFile')).toHaveLength(moves);
+    expect(drive.parentsOf('file-a1')).toEqual([FOLDERS.library]);
+    expect(store.ledger.get(rid)!.state).toBe('pending_review');
+  });
+});
