@@ -4,11 +4,13 @@ import { createDriveClient } from '../src/drive.js';
 // A truncated folder listing would blind the restore-collision check and the purge-absence check.
 afterEach(() => vi.unstubAllGlobals());
 
+const isTokenCall = (url: string) => new URL(String(url)).hostname === 'oauth2.googleapis.com';
+
 const stub = (pages: Array<{ files: Array<{ id: string; name: string; mimeType: string }>; nextPageToken?: string }>) => {
   const urls: string[] = [];
   let i = 0;
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
-    if (String(url).includes('oauth2.googleapis.com')) return new Response(JSON.stringify({ access_token: 't', expires_in: 3600 }), { status: 200 });
+    if (isTokenCall(url)) return new Response(JSON.stringify({ access_token: 't', expires_in: 3600 }), { status: 200 });
     urls.push(String(url));
     const page = pages[Math.min(i++, pages.length - 1)]!;
     return new Response(JSON.stringify(page), { status: 200 });
@@ -31,7 +33,7 @@ describe('listFolder pagination', () => {
     await expect(client().listFolder('folder')).rejects.toThrow(/too many entries/);
   });
   it('a failed page fails the whole listing (never a partial result)', async () => {
-    vi.stubGlobal('fetch', vi.fn(async (url: string) => String(url).includes('oauth2') ? new Response(JSON.stringify({ access_token: 't', expires_in: 3600 })) : new Response('x', { status: 503 })));
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => isTokenCall(url) ? new Response(JSON.stringify({ access_token: 't', expires_in: 3600 })) : new Response('x', { status: 503 })));
     await expect(client().listFolder('folder')).rejects.toThrow(/503/);
   });
 });
