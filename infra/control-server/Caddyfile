@@ -9,6 +9,19 @@ rmg-creator-os.rmasters.group {
 
 	# Gateway / orchestrator API
 	handle_path /api/* {
+		# INTERIM GAPP PROTECTION (Main Office, pending rmg-creator-os #92 release).
+		# The pre-#92 gateway permanently deletes the Google Drive file on these two routes.
+		# Refuse every DELETE under /assets and /videos at the proxy until #92 (recoverable removal) is
+		# deployed and verified. The path is already stripped of /api here and Caddy matches on the
+		# cleaned, unescaped path. Keep this block until #92's post-deploy checks pass (see the PR).
+		@gapp_destructive_delete {
+			method DELETE
+			path_regexp gapp (?i)^/+(assets|videos)(/|$)
+		}
+		respond @gapp_destructive_delete `{"error":"media_removal_suspended","detail":"Removal of assets and renders is paused under GAPP interim protection. No file was deleted."}` 423 {
+			close
+		}
+
 		reverse_proxy gateway:8080
 	}
 
