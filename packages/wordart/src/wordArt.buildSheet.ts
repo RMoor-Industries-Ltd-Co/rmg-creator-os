@@ -30,6 +30,7 @@ import {
 import { atLeast, checkPresetCapability, type CapabilityCheck, type ProviderCapabilityManifest } from './wordArt.capabilities.js';
 import {
   FOREGROUND_TITLE_FALLBACK,
+  PRESET_FIT_FRACTION,
   ROYAL_KINETICS_PRESETS,
   RoyalKineticsError,
   canvasFor,
@@ -37,6 +38,7 @@ import {
   findSafeZoneViolations,
   layoutStack,
   safeRect,
+  strokeWidthFor,
   type AnchorName,
   type AspectRatio,
   type AssemblyLevel,
@@ -247,7 +249,7 @@ export function compileOperatorBuildSheet(input: BuildSheetInput): BuildSheet {
   const intensity = event.animationIntensity[intensityKey];
   if (typeof intensity !== 'number') fail('MISSING_INTENSITY', `event has no animationIntensity.${intensityKey}`);
 
-  const layout = layoutStack(input.lines, profile, canvas, input.anchor, assemblyLevel);
+  const layout = layoutStack(input.lines, profile, canvas, input.anchor, assemblyLevel, PRESET_FIT_FRACTION[presetId]);
   const effectivePreset: RoyalKineticsPresetId = applied === presetId ? presetId : 'RK-06';
   const motion =
     applied === null
@@ -279,7 +281,7 @@ export function compileOperatorBuildSheet(input: BuildSheetInput): BuildSheet {
         font: { family: profile.display.family, weight: profile.display.weight, sizePx: l.sizePx, fileSha256: profile.display.fontFile?.sha256 ?? null, approval: profile.display.approval },
         fill,
         stroke,
-        strokeWidthPx: Math.min(profile.stroke.maxWidthPx, Math.max(profile.stroke.minWidthPx, Math.round(l.sizePx * 0.045))),
+        strokeWidthPx: strokeWidthFor(profile, l.sizePx),
         trackingEm: 0.02,
         zOrder: z + 1,
         behindSubject: behind,
@@ -352,7 +354,12 @@ export function compileOperatorBuildSheet(input: BuildSheetInput): BuildSheet {
     executable,
     release: { ready: blockers.length === 0, blockers },
     publish: false,
-    provenance: { configVersion: motion?.configVersion ?? 'n/a', intensity: motion?.intensity ?? 0, intensityClampedFrom: motion?.intensityClampedFrom ?? null, clamps: motion?.clamps ?? [] },
+    provenance: {
+      configVersion: motion?.configVersion ?? 'n/a',
+      intensity: motion?.intensity ?? 0,
+      intensityClampedFrom: motion?.intensityClampedFrom ?? null,
+      clamps: [...(layout[0] && layout[0].fitScale < 1 ? [{ layerId: '*', field: 'fitScale', from: 1, to: layout[0].fitScale }] : []), ...(motion?.clamps ?? [])]
+    },
     delivery: { provider, projectRef: null, appVersion: null, operatorSteps: operatorSteps(layers, behind, tracking, canvas.aspectRatio) }
   };
 

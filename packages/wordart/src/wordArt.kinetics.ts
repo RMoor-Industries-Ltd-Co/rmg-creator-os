@@ -130,31 +130,77 @@ export interface LayoutLayer {
   heightPx: number;
   x: number; // centre
   y: number;
+  /** 1 when the stack fits the safe width as designed; < 1 when it was shrunk to fit. */
+  fitScale: number;
 }
 
 /** PROVISIONAL typographic ratios for stacked mixed-size compositions. */
-export const TYPOGRAPHY = { largeOfShortSide: 0.15, smallOfLarge: 0.45, capHeightEm: 0.7, lineGapOfLarge: 0.16, trackingEm: 0.02 };
+export const TYPOGRAPHY = {
+  largeOfShortSide: 0.15,
+  smallOfLarge: 0.45,
+  capHeightEm: 0.7,
+  lineGapOfLarge: 0.16,
+  trackingEm: 0.02,
+  strokeOfSize: 0.045,
+  /** Safety factor on the average-advance width estimate. The synthetic glyph-accurate renderer
+   * measured the estimate up to ~8 % low on Montserrat Black words (e.g. "MORNING"); 1.1 covers it
+   * until exact metrics from an approved font file replace the estimate. PROVISIONAL. */
+  widthEstimateMargin: 1.1
+};
+
+/** Outline width for a given type size, inside the brand's stroke limits. */
+export function strokeWidthFor(profile: BrandStyleProfile, sizePx: number): number {
+  return Math.min(profile.stroke.maxWidthPx, Math.max(profile.stroke.minWidthPx, Math.round(sizePx * TYPOGRAPHY.strokeOfSize)));
+}
 
 export function layoutStack(
   lines: StackLine[],
   profile: BrandStyleProfile,
   canvas: Canvas,
   anchor: AnchorName,
-  level: AssemblyLevel = 'word'
+  level: AssemblyLevel = 'word',
+  /** Fraction of the safe width the widest line may use (presets that grow or travel need room). */
+  fitFraction = 1
 ): LayoutLayer[] {
   if (lines.length === 0) throw new RoyalKineticsError('EMPTY_COMPOSITION', 'at least one line is required');
   const shortSide = Math.min(canvas.width, canvas.height);
-  const large = Math.round(shortSide * TYPOGRAPHY.largeOfShortSide);
-  const small = Math.round(large * TYPOGRAPHY.smallOfLarge);
   const advance = profile.display.avgCapAdvanceEm + TYPOGRAPHY.trackingEm;
+  const measure = (fit: number) => {
+    const large = Math.round(shortSide * TYPOGRAPHY.largeOfShortSide * fit);
+    const small = Math.round(large * TYPOGRAPHY.smallOfLarge);
+    return lines.map((l) => {
+      const text = l.text.trim().toUpperCase();
+      if (!text) throw new RoyalKineticsError('EMPTY_LINE', 'stack lines must contain text');
+      const sizePx = l.size === 'large' ? large : small;
+      const stroke = 2 * strokeWidthFor(profile, sizePx); // the outline sits outside the glyphs
+      return {
+        text,
+        sizePx,
+        large,
+        widthPx: text.length * advance * sizePx * TYPOGRAPHY.widthEstimateMargin + stroke,
+        heightPx: sizePx * TYPOGRAPHY.capHeightEm + stroke
+      };
+    });
+  };
+  // Adaptive fit: shrink the whole stack (keeping its large/small ratio) until the widest line fits
+  // the safe width. Deterministic; the factor is reported on every layer. Royal Drift needs room to
+  // travel, so it is fitted separately by its own exit rule.
+  const safe = safeRect(canvas);
+  let fitScale = 1;
+  let measured = measure(1);
+  const widest = Math.max(...measured.map((m) => m.widthPx));
+  const safeWidth = (safe.right - safe.left) * fitFraction;
+  if (widest > safeWidth) {
+    // Start from the proportional estimate, then step down: size and stroke rounding are not linear.
+    fitScale = Math.floor((safeWidth / widest) * 1000) / 1000;
+    measured = measure(fitScale);
+    while (Math.max(...measured.map((m) => m.widthPx)) > safeWidth && fitScale > 0.3) {
+      fitScale = Math.round((fitScale - 0.005) * 1000) / 1000;
+      measured = measure(fitScale);
+    }
+  }
+  const large = measured[0].large;
   const gap = large * TYPOGRAPHY.lineGapOfLarge;
-
-  const measured = lines.map((l) => {
-    const text = l.text.trim().toUpperCase();
-    if (!text) throw new RoyalKineticsError('EMPTY_LINE', 'stack lines must contain text');
-    const sizePx = l.size === 'large' ? large : small;
-    return { text, sizePx, widthPx: text.length * advance * sizePx, heightPx: sizePx * TYPOGRAPHY.capHeightEm };
-  });
   const totalH = measured.reduce((s, m) => s + m.heightPx, 0) + gap * (measured.length - 1);
   const a = ANCHORS[anchor];
   let cursor = canvas.height * a.y - totalH / 2;
@@ -165,18 +211,28 @@ export function layoutStack(
     const y = cursor + m.heightPx / 2;
     cursor += m.heightPx + gap;
     if (level === 'word') {
-      layers.push({ id: `L${line + 1}`, text: m.text, line, sizePx: m.sizePx, widthPx: r1(m.widthPx), heightPx: r1(m.heightPx), x: r1(cx), y: r1(y) });
+      layers.push({ id: `L${line + 1}`, text: m.text, line, sizePx: m.sizePx, widthPx: r1(m.widthPx), heightPx: r1(m.heightPx), x: r1(cx), y: r1(y), fitScale });
       return;
     }
-    const charW = advance * m.sizePx;
+    const charW = advance * m.sizePx * TYPOGRAPHY.widthEstimateMargin;
     const startX = cx - m.widthPx / 2 + charW / 2;
     [...m.text].forEach((ch, i) => {
       if (ch === ' ') return;
-      layers.push({ id: `L${line + 1}C${i + 1}`, text: ch, line, sizePx: m.sizePx, widthPx: r1(charW), heightPx: r1(m.heightPx), x: r1(startX + i * charW), y: r1(y) });
+      layers.push({ id: `L${line + 1}C${i + 1}`, text: ch, line, sizePx: m.sizePx, widthPx: r1(charW), heightPx: r1(m.heightPx), x: r1(startX + i * charW), y: r1(y), fitScale });
     });
   });
   return layers;
 }
+
+/** Room each preset needs inside the safe width: Drift travels and grows, Float breathes. */
+export const PRESET_FIT_FRACTION: Record<RoyalKineticsPresetId, number> = {
+  'RK-01': 1,
+  'RK-02': 1,
+  'RK-03': 0.8,
+  'RK-04': 1,
+  'RK-05': 0.985,
+  'RK-06': 1
+};
 
 // --- keyframe sampling ----------------------------------------------------------------
 
