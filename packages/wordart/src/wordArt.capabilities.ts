@@ -155,13 +155,21 @@ export function checkPresetCapability(
     ...(opts.behindSubject ? preset.requiresWhenBehindSubject ?? [] : []),
     ...(opts.tracked ? preset.requiresWhenTracked ?? [] : [])
   ];
-  const rows = codes.map((code) => ({ code, class: manifest.capabilities[code]?.class ?? ('unsupported' as CapabilityClass) }));
+  // A row only counts as `supported` with desktop (or plugin) evidence behind it; a bare class string
+  // is capped at `provisionally supported`, so an edited manifest cannot promote itself.
+  const effective = (code: string): CapabilityClass => {
+    const row = manifest.capabilities[code];
+    if (!row) return 'unsupported';
+    if (row.class === 'supported' && !(row.evidence.desktop || row.evidence.plugin)) return 'provisionally supported';
+    return row.class;
+  };
+  const rows = codes.map((code) => ({ code, class: effective(code) }));
   const missing = codes.filter((c) => !manifest.capabilities[c]);
   return {
     provider: manifest.provider,
     manifestVersion: manifest.version,
     presetId,
-    class: weakestClass([preset.class, ...rows.map((r) => r.class)]),
+    class: weakestClass([preset.class, ...rows.map((r) => r.class), ...(rows.length === 0 ? (['provisionally supported'] as CapabilityClass[]) : [])]),
     missing,
     rows
   };

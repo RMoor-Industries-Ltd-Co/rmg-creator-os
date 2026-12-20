@@ -78,7 +78,7 @@ const APPROVED = { gate: 'gate1_creative' as const, targetId: 'wae_synth_1', dec
 
 function input(overrides: Partial<BuildSheetInput> = {}): BuildSheetInput {
   return {
-    event: event(),
+    event: event({ motionProfile: overrides.presetId ?? 'RK-01' }),
     profile: ORR,
     presetId: 'RK-01',
     lines: [
@@ -221,10 +221,32 @@ describe('six Royal Kinetics presets', () => {
     expect(r.clamps.some((c) => c.field === 'scatterPx')).toBe(true);
   });
 
+  it('rotated Assembly units at the top of a landscape frame are never clipped', () => {
+    const canvas = canvasFor('16:9');
+    const layout = layoutStack([{ text: 'Grand', size: 'small' }, { text: 'Arrival', size: 'large' }], ORR, canvas, 'upper-third');
+    const r = compileRoyalKinetics({ presetId: 'RK-04', intensity: 0.85, durationMs: 3600, layers: layout, canvas, profile: ORR });
+    expect(findSafeZoneViolations(r, layout, canvas, 3600)).toEqual([]);
+  });
+
+  it('refuses stacks that cannot fit: too tall or too wide to stay readable', () => {
+    const canvas = canvasFor('16:9');
+    const six = Array.from({ length: 8 }, () => ({ text: 'Royal', size: 'large' as const }));
+    expect(code(() => layoutStack(six, ORR, canvas, 'center'))).toBe('LAYOUT_TOO_TALL');
+    expect(code(() => layoutStack([{ text: 'X'.repeat(80), size: 'large' }], ORR, canvas, 'center'))).toBe('LAYOUT_UNFITTABLE');
+  });
+
+  it('character-level Assembly is centred on the anchor', () => {
+    const canvas = canvasFor('9:16');
+    const chars = layoutStack([{ text: 'Royal', size: 'large' }], ORR, canvas, 'center', 'character');
+    expect((chars[0].x + chars[chars.length - 1].x) / 2).toBeCloseTo(canvas.width / 2, 0);
+  });
+
   it('Drift refuses a title wider than the safe area', () => {
     const canvas = canvasFor('9:16');
-    const layout = layoutStack([{ text: 'Celebrity Ascent Fort Lauderdale', size: 'large' }], ORR, canvas, 'center');
-    expect(code(() => compileRoyalKinetics({ presetId: 'RK-03', intensity: 0.5, durationMs: 4000, layers: layout, canvas, profile: ORR }))).toBe('DRIFT_EXIT_UNSATISFIABLE');
+    const fitted = layoutStack([{ text: 'Harbour', size: 'large' }], ORR, canvas, 'center');
+    const tooWide = fitted.map((l) => ({ ...l, widthPx: canvas.width })); // hand-built box, bypassing the fit
+    expect(code(() => compileRoyalKinetics({ presetId: 'RK-03', intensity: 0.5, durationMs: 4000, layers: tooWide, canvas, profile: ORR }))).toBe('DRIFT_EXIT_UNSATISFIABLE');
+    expect(code(() => layoutStack([{ text: 'Celebrity Ascent Fort Lauderdale', size: 'large' }], ORR, canvas, 'center'))).toBe('LAYOUT_UNFITTABLE');
   });
 
   it('rejects malformed motion input with diagnostics', () => {
@@ -318,8 +340,10 @@ describe('operator build sheet', () => {
     expect(code(() => compileOperatorBuildSheet(input({ presetId: 'RK-06' })))).toBe('CAPABILITY_PARTIAL_REQUIRES_APPROVED_ALTERNATIVE');
     expect(code(() => compileOperatorBuildSheet(input({ presetId: 'RK-04', assemblyLevel: 'character' })))).toBe('CAPABILITY_PARTIAL_REQUIRES_APPROVED_ALTERNATIVE');
     const fb = compileOperatorBuildSheet(input({ presetId: 'RK-06', approvedFallback: 'foreground-title' }));
+    expect(JSON.stringify({ ...fb, delivery: null })).not.toMatch(/Royal Immersion/);
     expect(fb.preset).toMatchObject({ requested: 'RK-06', applied: 'FG-TITLE', fallback: 'foreground-title', depth: 'front' });
-    expect(fb.preset.name).not.toMatch(/Immersion$/);
+    expect(fb.preset.name).not.toMatch(/Immersion/);
+    expect(fb.id).toContain('FG-TITLE');
     expect(fb.masks).toEqual([]);
     expect(fb.release.blockers).toContain('FALLBACK_IN_USE');
     const omitted = compileOperatorBuildSheet(input({ presetId: 'RK-06', approvedFallback: 'omit' }));
@@ -345,6 +369,47 @@ describe('operator build sheet', () => {
         )
       )
     ).toBe('CONSENT_VENDOR_SEGMENTATION');
+  });
+
+  it('binds the build to the event: same words, preset and anchor; rejected state refuses', () => {
+    expect(code(() => compileOperatorBuildSheet(input({ lines: [{ text: 'Totally different copy', size: 'large' }] })))).toBe('INPUT_DOES_NOT_MATCH_EVENT');
+    expect(code(() => compileOperatorBuildSheet(input({ event: event({ motionProfile: 'RISE' }), presetId: 'RK-05' })))).toBe('INPUT_DOES_NOT_MATCH_EVENT');
+    expect(code(() => compileOperatorBuildSheet(input({ anchor: 'upper-third' })))).toBe('INPUT_DOES_NOT_MATCH_EVENT');
+    expect(code(() => compileOperatorBuildSheet(input({ event: event({ state: 'REJECTED' }) })))).toBe('EVENT_REJECTED');
+    expect(compileOperatorBuildSheet(input({ event: event({ motionProfile: 'RISE' }) })).preset.applied).toBe('RK-01'); // code form accepted
+  });
+
+  it('validates the profile it is given; superseded or malformed profiles refuse to compile', () => {
+    expect(code(() => compileOperatorBuildSheet(input({ profile: { ...ORR, stroke: { allowed: true, minWidthPx: 30, maxWidthPx: 2 } } })))).toBe('INVALID_BRAND_PROFILE');
+    expect(code(() => compileOperatorBuildSheet(input({ profile: { ...ORR, status: 'superseded' } })))).toBe('PROFILE_SUPERSEDED');
+    expect(() => {
+      (ORR.namedColors as Record<string, string>).evergreen = '#000000';
+    }).toThrow();
+  });
+
+  it('an edited manifest cannot promote itself to supported without desktop or plugin evidence', () => {
+    const forged = {
+      ...CAPCUT_CAPABILITY_MANIFEST,
+      capabilities: Object.fromEntries(Object.keys(CAPCUT_CAPABILITY_MANIFEST.capabilities).map((k) => [k, { class: 'supported' as const, evidence: {} }])),
+      presets: Object.fromEntries(Object.entries(CAPCUT_CAPABILITY_MANIFEST.presets).map(([k, v]) => [k, { ...v, class: 'supported' as const }])) as typeof CAPCUT_CAPABILITY_MANIFEST.presets
+    };
+    const s = compileOperatorBuildSheet(input({ manifest: forged }));
+    expect(s.delivery.capability.class).toBe('provisionally supported');
+    expect(s.release.blockers).toContain('CAPABILITY_NOT_DESKTOP_VERIFIED');
+    const evidenced = { ...forged, capabilities: Object.fromEntries(Object.keys(forged.capabilities).map((k) => [k, { class: 'supported' as const, evidence: { desktop: 'runbook-2026-12-xx' } }])) };
+    expect(checkPresetCapability(evidenced, 'RK-01').class).toBe('supported');
+  });
+
+  it('fingerprint covers the approval, consent and source documents', () => {
+    const a = compileOperatorBuildSheet(input());
+    expect(compileOperatorBuildSheet(input({ gate1: { ...APPROVED, decidedBy: 'user:someone-else' } })).fingerprint).not.toBe(a.fingerprint);
+    expect(compileOperatorBuildSheet(input({ consent: { sourceCleared: true, vendorSegmentation: false } })).fingerprint).not.toBe(a.fingerprint);
+    expect(a.source.documents.length).toBe(3);
+  });
+
+  it('lint also catches capcut.cn links and vendor names used as keys', () => {
+    expect(code(() => compileOperatorBuildSheet(input({ event: event({ sourceAssetId: 'https://capcut.cn/x' }) })))).toBe('VENDOR_ARTIFACT_IN_DOMAIN');
+    expect(code(() => compileOperatorBuildSheet(input({ event: event({ provenance: { 'draft_virtual_store.json': 1 } }) })))).toBe('VENDOR_ARTIFACT_IN_DOMAIN');
   });
 
   it('works for a different brand without inheriting anything from ORR', () => {

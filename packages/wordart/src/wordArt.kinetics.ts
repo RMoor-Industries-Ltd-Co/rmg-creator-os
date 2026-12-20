@@ -59,7 +59,7 @@ export const ROYAL_KINETICS_PRESETS: Record<RoyalKineticsPresetId, PresetDefinit
 };
 
 /** The only fallback for an Immersion that cannot be built. It is never labelled Immersion. */
-export const FOREGROUND_TITLE_FALLBACK = { id: 'FG-TITLE', name: 'Foreground title (Immersion fallback)', motionProfile: 'FADE' } as const;
+export const FOREGROUND_TITLE_FALLBACK = { id: 'FG-TITLE', name: 'Foreground title', motionProfile: 'FADE', fallbackOf: 'RK-06' } as const;
 
 // --- PROVISIONAL curves (lerp over intensity); px values are for a 1920 px long side ----------
 
@@ -198,10 +198,16 @@ export function layoutStack(
       fitScale = Math.round((fitScale - 0.005) * 1000) / 1000;
       measured = measure(fitScale);
     }
+    if (Math.max(...measured.map((m) => m.widthPx)) > safeWidth) {
+      throw new RoyalKineticsError('LAYOUT_UNFITTABLE', 'the widest line cannot fit the safe width at a readable size');
+    }
   }
   const large = measured[0].large;
   const gap = large * TYPOGRAPHY.lineGapOfLarge;
   const totalH = measured.reduce((s, m) => s + m.heightPx, 0) + gap * (measured.length - 1);
+  if (totalH > safe.bottom - safe.top) {
+    throw new RoyalKineticsError('LAYOUT_TOO_TALL', `${measured.length} stacked lines (${Math.round(totalH)}px) exceed the safe height`);
+  }
   const a = ANCHORS[anchor];
   let cursor = canvas.height * a.y - totalH / 2;
   const cx = canvas.width * a.x;
@@ -214,11 +220,13 @@ export function layoutStack(
       layers.push({ id: `L${line + 1}`, text: m.text, line, sizePx: m.sizePx, widthPx: r1(m.widthPx), heightPx: r1(m.heightPx), x: r1(cx), y: r1(y), fitScale });
       return;
     }
-    const charW = advance * m.sizePx * TYPOGRAPHY.widthEstimateMargin;
-    const startX = cx - m.widthPx / 2 + charW / 2;
+    const stroke = 2 * strokeWidthFor(profile, m.sizePx);
+    const pitch = advance * m.sizePx * TYPOGRAPHY.widthEstimateMargin;
+    const charW = pitch + stroke; // each character box carries its own outline
+    const startX = cx - (pitch * m.text.length) / 2 + pitch / 2;
     [...m.text].forEach((ch, i) => {
       if (ch === ' ') return;
-      layers.push({ id: `L${line + 1}C${i + 1}`, text: ch, line, sizePx: m.sizePx, widthPx: r1(charW), heightPx: r1(m.heightPx), x: r1(startX + i * charW), y: r1(y), fitScale });
+      layers.push({ id: `L${line + 1}C${i + 1}`, text: ch, line, sizePx: m.sizePx, widthPx: r1(charW), heightPx: r1(m.heightPx), x: r1(startX + i * pitch), y: r1(y), fitScale });
     });
   });
   return layers;
@@ -307,6 +315,14 @@ const kf = (tMs: number, x: number, y: number, scale: number, opacity: number, r
   rotationDeg: r1(rotationDeg),
   easing
 });
+
+/** Axis-aligned half extents of a w×h box rotated by `deg`. */
+export function rotatedHalfExtents(w: number, h: number, deg: number): { hw: number; hh: number } {
+  const a = (Math.abs(deg) * Math.PI) / 180;
+  const c = Math.abs(Math.cos(a));
+  const s = Math.abs(Math.sin(a));
+  return { hw: (w * c + h * s) / 2, hh: (w * s + h * c) / 2 };
+}
 
 /** Deterministic scatter direction for assembly unit `i`: golden-angle spiral, no randomness. */
 function scatterVector(i: number): { dx: number; dy: number } {
@@ -413,8 +429,7 @@ export function compileRoyalKinetics(input: KineticsInput): KineticsResult {
         const t0 = stagger * idx;
         // Scattered units fade in, so they must never be clipped by the canvas edge: limit the
         // scatter distance per unit and record the clamp (deterministic, never left to the renderer).
-        const hw = (l.widthPx * 0.9) / 2;
-        const hh = (l.heightPx * 0.9) / 2;
+        const { hw, hh } = rotatedHalfExtents(l.widthPx * 0.9, l.heightPx * 0.9, rot); // rotated start box
         const limit = (pos: number, half: number, size: number, d: number) =>
           d > 0 ? (size - pos - half) / d : d < 0 ? (pos - half) / -d : Infinity;
         const maxScatter = Math.max(0, Math.min(limit(l.x, hw, canvas.width, v.dx), limit(l.y, hh, canvas.height, v.dy)));
@@ -513,7 +528,7 @@ export interface SafeZoneViolation {
 /** Frame-by-frame check. While a layer is fully visible (opacity >= 0.99) its scaled box must sit
  * inside the safe rectangle; while it is fading (0.01 < opacity < 0.99) it must at least never be
  * clipped by the canvas edge. Royal Drift is stricter: it must be inside the safe rectangle on every
- * visible frame (it must be gone before the far edge). Rotation is ignored in the box estimate. */
+ * visible frame (it must be gone before the far edge). Boxes are rotated with the layer. */
 export function findSafeZoneViolations(
   result: KineticsResult,
   layout: LayoutLayer[],
@@ -528,14 +543,13 @@ export function findSafeZoneViolations(
   const out: SafeZoneViolation[] = [];
   for (const layer of result.layers) {
     const box = byId.get(layer.layerId);
-    if (!box) continue;
+    if (!box) throw new RoyalKineticsError('LAYOUT_MISSING', `no layout box for layer ${layer.layerId}`);
     for (let f = 0; f * step <= durationMs; f++) {
       const t = f * step;
       const s = sampleKeyframes(layer.keyframes, t);
       if (s.opacity <= 0.01) continue;
       const r = strict || s.opacity >= 0.99 ? safe : frame;
-      const hw = (box.widthPx * s.scale) / 2;
-      const hh = (box.heightPx * s.scale) / 2;
+      const { hw, hh } = rotatedHalfExtents(box.widthPx * s.scale, box.heightPx * s.scale, s.rotationDeg);
       const eps = 0.5;
       const edge =
         s.x - hw < r.left - eps ? 'left' : s.x + hw > r.right + eps ? 'right' : s.y - hh < r.top - eps ? 'top' : s.y + hh > r.bottom + eps ? 'bottom' : null;

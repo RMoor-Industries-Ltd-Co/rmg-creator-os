@@ -20,7 +20,7 @@ import type { BrandStyleProfile } from '../wordArt.brand.js';
 
 export const ORR_SOURCE_COMMIT = 'b008ceb3d2cd3f31cec1f94a5ac6a0096a80eb28';
 
-export const ORR_BRAND_STYLE_PROFILE_V2: BrandStyleProfile = {
+const PROFILE: BrandStyleProfile = {
   contractVersion: '0.1.0-proposed',
   ref: 'orr@2',
   brandKey: 'orr',
@@ -70,3 +70,14 @@ export const ORR_BRAND_STYLE_PROFILE_V2: BrandStyleProfile = {
   },
   prohibited: ['auto-recolor', 'embedded-background-in-overlay', 'unapproved-intermediate-gold']
 };
+
+function deepFreeze<T>(o: T): T {
+  if (o && typeof o === 'object') {
+    Object.values(o as Record<string, unknown>).forEach(deepFreeze);
+    Object.freeze(o);
+  }
+  return o;
+}
+
+/** Immutable at runtime: a caller cannot edit the governed profile in place. */
+export const ORR_BRAND_STYLE_PROFILE_V2: Readonly<BrandStyleProfile> = deepFreeze(PROFILE);

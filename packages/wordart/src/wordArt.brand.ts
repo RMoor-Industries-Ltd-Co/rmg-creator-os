@@ -181,10 +181,13 @@ export function relativeLuminance(hex: string): number {
   return 0.2126 * channel(0) + 0.7152 * channel(1) + 0.0722 * channel(2);
 }
 
+/** Unrounded ratio — compare floors against this; round only for display. */
 function ratio(la: number, lb: number): number {
   const [hi, lo] = la >= lb ? [la, lb] : [lb, la];
-  return Math.round(((hi + 0.05) / (lo + 0.05)) * 100) / 100;
+  return (hi + 0.05) / (lo + 0.05);
 }
+
+export const roundRatio = (r: number) => Math.round(r * 100) / 100;
 
 export function contrastRatio(hexA: string, hexB: string): number {
   return ratio(relativeLuminance(hexA), relativeLuminance(hexB));
