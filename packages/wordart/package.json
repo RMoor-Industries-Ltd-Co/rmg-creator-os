@@ -25,9 +25,31 @@
     "./annotate": {
       "types": "./dist/wordArt.annotate.d.ts",
       "default": "./dist/wordArt.annotate.js"
+    },
+    "./brand": {
+      "types": "./dist/wordArt.brand.d.ts",
+      "default": "./dist/wordArt.brand.js"
+    },
+    "./capabilities": {
+      "types": "./dist/wordArt.capabilities.d.ts",
+      "default": "./dist/wordArt.capabilities.js"
+    },
+    "./kinetics": {
+      "types": "./dist/wordArt.kinetics.d.ts",
+      "default": "./dist/wordArt.kinetics.js"
+    },
+    "./buildSheet": {
+      "types": "./dist/wordArt.buildSheet.d.ts",
+      "default": "./dist/wordArt.buildSheet.js"
+    },
+    "./profiles/orr": {
+      "types": "./dist/profiles/orr.d.ts",
+      "default": "./dist/profiles/orr.js"
     }
   },
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc --noEmit -p tsconfig.json"

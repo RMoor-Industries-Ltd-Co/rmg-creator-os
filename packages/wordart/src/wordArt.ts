@@ -245,7 +245,14 @@ export interface VisualAnalysis {
 // named `WordArtRenderRequest`/`WordArtRenderResult` to avoid workspace-wide ambiguity between
 // the two, much richer, domain-level shapes and the existing renderer-boundary types.
 
-export type WordArtRenderTargetProvider = 'adobe' | 'resolve' | 'null';
+// ORR-BRAND-IMPL-001 (C2, PROPOSED): `capcut` joins the provider set as an *operator* renderer
+// (Contract 29 Amendment A). It never renders headlessly; see `wordArt.buildSheet.ts`.
+export type WordArtRenderTargetProvider = 'capcut' | 'adobe' | 'resolve' | 'null';
+
+/** How a render is executed — deliberately separate from `WordArtRenderMode` (preview vs
+ * production intent). `operator` = a person builds from a build sheet; `plugin-assisted` = an
+ * interactive vendor integration session; `headless` = an adapter renders unattended. */
+export type WordArtRenderExecutionKind = 'headless' | 'operator' | 'plugin-assisted';
 export type WordArtRenderMode = 'preview' | 'production'; // Gate 3 vs Gate 4 path
 
 export interface WordArtComputedMotion {
