@@ -23,6 +23,8 @@ import {
   fontReleaseStatus,
   isRoyalKineticsEnabled,
   resolveColor,
+  roundRatio,
+  validateBrandStyleProfile,
   type BrandStyleProfile,
   type RoyalKineticsPresetId,
   type SpecialTextKind
@@ -51,7 +53,7 @@ export const BUILD_SHEET_CONTRACT_VERSION = 'buildsheet-0.2.0-proposed';
 
 /** Vendor project artifacts that must never appear in domain payloads (render-request lint),
  * extended for CapCut (Amendment A): draft files and editor/project URLs. */
-const DOMAIN_VENDOR_PATTERN = /(\.(mogrt|aep|prproj|fcpxml|capcut)\b|draft_(content|info|meta_info)\.json|capcut\.com|capcutapi)/i;
+const DOMAIN_VENDOR_PATTERN = /(\.(mogrt|aep|prproj|fcpxml|capcut)\b|\bdraft_[a-z_]+\.json|capcut\.(com|cn)|capcutapi)/i;
 
 export function assertNoVendorArtifactsInDomain(value: unknown, path = 'domain'): void {
   if (typeof value === 'string') {
@@ -62,7 +64,10 @@ export function assertNoVendorArtifactsInDomain(value: unknown, path = 'domain')
   }
   if (Array.isArray(value)) return value.forEach((v, i) => assertNoVendorArtifactsInDomain(v, `${path}[${i}]`));
   if (value && typeof value === 'object') {
-    for (const [k, v] of Object.entries(value)) assertNoVendorArtifactsInDomain(v, `${path}.${k}`);
+    for (const [k, v] of Object.entries(value)) {
+      assertNoVendorArtifactsInDomain(k, `${path}{key}`);
+      assertNoVendorArtifactsInDomain(v, `${path}.${k}`);
+    }
   }
 }
 
@@ -128,6 +133,7 @@ export interface BuildSheet {
     brandCommit: string;
     manifestSha256: string;
     profileRef: string;
+    documents: { path: string; sha256: string }[];
     episode: string;
     segment: string;
     startMs: number;
@@ -151,9 +157,11 @@ export interface BuildSheet {
   masks: { kind: 'subjectCutout'; shotSpecific: true; aboveLayers: string[]; tracking: 'none' | 'subject' | 'camera' }[];
   assets: { id: string; sha256: string }[];
   accessibilityCaptions: { track: 'independent'; decorativeLayersAreNotCaptions: true };
-  capability: CapabilityCheck & { executionKind: WordArtRenderExecutionKind };
   contrast: { fillStroke: number; footage: number | null };
   approvalState: 'gate1_approved' | 'awaiting_gate1';
+  /** The Gate 1 decision this sheet was compiled under (part of the fingerprint). */
+  approval: { decision: string; decidedBy: string } | null;
+  consent: { sourceCleared: boolean; vendorSegmentation: boolean } | null;
   /** Contract 29 job lifecycle mapping (C3): never a substitute for an approval decision. */
   lifecycle: 'proposed' | 'awaiting_operator';
   executable: boolean;
@@ -161,7 +169,13 @@ export interface BuildSheet {
   publish: false;
   provenance: { configVersion: string; intensity: number; intensityClampedFrom: number | null; clamps: { layerId: string; field: string; from: number; to: number }[] };
   /** Adapter/delivery metadata. Filled in by the operator after a build; never in the domain. */
-  delivery: { provider: string; projectRef: null; appVersion: null; operatorSteps: string[] };
+  delivery: {
+    provider: string;
+    capability: CapabilityCheck & { executionKind: WordArtRenderExecutionKind };
+    projectRef: null;
+    appVersion: null;
+    operatorSteps: string[];
+  };
   fingerprint: string;
 }
 
@@ -184,11 +198,30 @@ const fail = (code: string, message: string): never => {
   throw new RoyalKineticsError(code, message);
 };
 
+const norm = (s: string) => s.toUpperCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+
 export function compileOperatorBuildSheet(input: BuildSheetInput): BuildSheet {
-  const { event, profile, presetId, provider, executionKind, mode, manifest } = input;
+  const { event, presetId, provider, executionKind, mode, manifest } = input;
 
   // --- configuration and gate checks (fail closed) ---------------------------------------
+  const checked = validateBrandStyleProfile(input.profile);
+  if (!checked.valid || !checked.data) fail('INVALID_BRAND_PROFILE', checked.errors.join('; '));
+  const profile = checked.data as BrandStyleProfile;
+  if (profile.status === 'superseded') fail('PROFILE_SUPERSEDED', `${profile.ref} is superseded`);
   assertNoVendorArtifactsInDomain(event, 'event');
+  if (event.state.toUpperCase() === 'REJECTED') fail('EVENT_REJECTED', `event "${event.id}" is in state REJECTED`);
+  // Bind the build to the event that was (or will be) approved: same words, preset and anchor.
+  if (norm(input.lines.map((l) => l.text).join(' ')) !== norm(event.phrase)) {
+    fail('INPUT_DOES_NOT_MATCH_EVENT', 'stacked lines must spell the event phrase');
+  }
+  const presetDefForEvent = ROYAL_KINETICS_PRESETS[presetId];
+  if (!presetDefForEvent) fail('UNKNOWN_PRESET', `"${presetId}" is not a Royal Kinetics preset`);
+  if (event.motionProfile !== presetId && event.motionProfile !== presetDefForEvent.motionProfile) {
+    fail('INPUT_DOES_NOT_MATCH_EVENT', `preset ${presetId} differs from the event's motion profile "${event.motionProfile}"`);
+  }
+  if (event.composition.anchor !== input.anchor) {
+    fail('INPUT_DOES_NOT_MATCH_EVENT', `anchor "${input.anchor}" differs from the event's anchor "${event.composition.anchor}"`);
+  }
   if (event.brandProfile !== profile.ref) fail('BRAND_PROFILE_MISMATCH', `event uses "${event.brandProfile}", profile is "${profile.ref}"`);
   if (!isRoyalKineticsEnabled(profile, input.flags)) fail('FEATURE_GATE_CLOSED', `Royal Kinetics is not enabled for brand "${profile.brandKey}"`);
   if (manifest.provider !== provider) fail('MANIFEST_PROVIDER_MISMATCH', `manifest is for "${manifest.provider}", target is "${provider}"`);
@@ -243,7 +276,7 @@ export function compileOperatorBuildSheet(input: BuildSheetInput): BuildSheet {
   const stroke = resolveColor(profile, pair[1]);
   if (!profile.stroke.allowed) fail('STROKE_NOT_ALLOWED', `${profile.ref} does not allow stroked lettering`);
   const fillStroke = contrastRatio(fill, stroke);
-  if (fillStroke < profile.minFillStrokeContrast) fail('LOW_FILL_STROKE_CONTRAST', `${fill}/${stroke} is ${fillStroke}:1, below ${profile.minFillStrokeContrast}:1`);
+  if (fillStroke < profile.minFillStrokeContrast) fail('LOW_FILL_STROKE_CONTRAST', `${fill}/${stroke} is ${roundRatio(fillStroke)}:1, below ${profile.minFillStrokeContrast}:1`);
 
   const intensityKey = input.intensityKey ?? 'motion';
   const intensity = event.animationIntensity[intensityKey];
@@ -316,7 +349,7 @@ export function compileOperatorBuildSheet(input: BuildSheetInput): BuildSheet {
 
   const sheet: Omit<BuildSheet, 'fingerprint'> = {
     contractVersion: BUILD_SHEET_CONTRACT_VERSION,
-    id: `bs_${event.id}_${presetId}_${input.aspectRatio.replace(':', 'x')}_${input.variant}`,
+    id: `bs_${event.id}_${applied ?? 'omitted'}_${input.aspectRatio.replace(':', 'x')}_${input.variant}`,
     eventId: event.id,
     synthetic: input.synthetic,
     source: {
@@ -324,6 +357,7 @@ export function compileOperatorBuildSheet(input: BuildSheetInput): BuildSheet {
       brandCommit: profile.source.commit,
       manifestSha256: profile.source.manifestSha256,
       profileRef: profile.ref,
+      documents: profile.source.documents,
       episode: input.source.episode,
       segment: input.source.segment,
       startMs: event.startMs,
@@ -347,9 +381,10 @@ export function compileOperatorBuildSheet(input: BuildSheetInput): BuildSheet {
     masks: behind ? [{ kind: 'subjectCutout', shotSpecific: true, aboveLayers: layers.map((l) => l.id), tracking }] : [],
     assets: [],
     accessibilityCaptions: { track: 'independent', decorativeLayersAreNotCaptions: true },
-    capability: { ...capability, executionKind },
-    contrast: { fillStroke, footage: footageContrast },
+    contrast: { fillStroke: roundRatio(fillStroke), footage: footageContrast === null ? null : roundRatio(footageContrast) },
     approvalState: approved ? 'gate1_approved' : 'awaiting_gate1',
+    approval: input.gate1 ? { decision: input.gate1.decision, decidedBy: input.gate1.decidedBy } : null,
+    consent: input.consent ? { sourceCleared: input.consent.sourceCleared, vendorSegmentation: input.consent.vendorSegmentation } : null,
     lifecycle: executable ? 'awaiting_operator' : 'proposed',
     executable,
     release: { ready: blockers.length === 0, blockers },
@@ -360,7 +395,7 @@ export function compileOperatorBuildSheet(input: BuildSheetInput): BuildSheet {
       intensityClampedFrom: motion?.intensityClampedFrom ?? null,
       clamps: [...(layout[0] && layout[0].fitScale < 1 ? [{ layerId: '*', field: 'fitScale', from: 1, to: layout[0].fitScale }] : []), ...(motion?.clamps ?? [])]
     },
-    delivery: { provider, projectRef: null, appVersion: null, operatorSteps: operatorSteps(layers, behind, tracking, canvas.aspectRatio) }
+    delivery: { provider, capability: { ...capability, executionKind }, projectRef: null, appVersion: null, operatorSteps: operatorSteps(layers, behind, tracking, canvas.aspectRatio) }
   };
 
   // The domain part of the sheet must stay vendor-neutral; only `delivery` may name the renderer.
