@@ -193,6 +193,37 @@ adapter must match.
 6. ALLEN-backed analyzers behind the provider interfaces + Gate 1 (Phase 2); then the Adobe
    adapter + first primitive implementations + preview (Phase 3); Phases 4–7 per the contract.
 
+## Royal Kinetics and brand style profiles (ORR-BRAND-IMPL-001 — PROPOSED, draft)
+
+Reference implementation of rmg-piaar-system Contract 29 Amendments A/B, in `packages/wordart`
+(draft PR "ORR-BRAND-IMPL-001 C2"). Sub-path exports only; nothing new in the main barrel.
+
+| Module | Export | Role |
+|---|---|---|
+| `wordArt.brand.ts` | `./brand` | Generic, versioned **brand style profile** schema (zod), strict `BrandStyleRegistry` (`brandKey@version` only), contrast helpers, `fontReleaseStatus`, closed feature gate `isRoyalKineticsEnabled` |
+| `profiles/orr.ts` | `./profiles/orr` | `orr@2`, ORR's first governed profile, pinned to ORR `main` `b008ceb` + manifest hash; face *proposed* |
+| `wordArt.capabilities.ts` | `./capabilities` | Renderer capability manifests with separate evidence (doc / synthetic / plugin / desktop); CapCut v0.3, NullRenderer |
+| `wordArt.kinetics.ts` | `./kinetics` | Deterministic six-preset motion compiler (RK-01…RK-06), fit-to-safe stacked layout, frame-by-frame safe-zone check, Drift exit and Assembly clipping clamps |
+| `wordArt.buildSheet.ts` | `./buildSheet` | Operator build-sheet adapter (`buildsheet-0.2`): fingerprinted, idempotent, release blockers, `publish:false`, renderer identity in `delivery` only |
+
+Boundaries kept: AI proposes, this code computes; no CapCut automation or draft-file writing; no
+uploads, network or paid calls; the NullRenderer path and every other brand are unchanged; the
+existing `WordArtBrandProfile` type is untouched. **Known limitation:** the Royal Kinetics curves are a
+versioned constant (`configVersion rk-curves-2026.12.20-c2`) until the planned `word_art_config` table
+exists — the same interim stance as the Sprint 2 fixtures; they are not in route or renderer code.
+
+### Lifecycle mapping (C3 — no new workflow)
+
+| Build sheet | Maps to | Gate |
+|---|---|---|
+| `lifecycle: proposed` (Gate 2 passed, Gate 1 pending) | plan `validated` | Gate 2 |
+| `lifecycle: awaiting_operator` (Gate 1 approved, capability ≥ provisionally supported) | plan `rendering`; job `queued` when wired | Gate 1 recorded as `approval-decision` |
+| operator records preview export + project ref | `render-result` (provider `capcut`, `renderMode` operator / plugin-assisted) | Gate 3 (creative screening → `approval-decision gate3_preview`) |
+| final export | Gate 4 `qa-result`; delivery only after QA + consent + per-brand approval | Gate 4 |
+
+The worker's `wordart` branch (build order step 4) is **not** wired by this work; `capcut` is an
+operator provider and never runs unattended.
+
 ## What this feature must NOT do (guardrails)
 
 - Never let a vendor asset id (`*.mogrt`, AE project path) into `packages/types`, the DB, or a
