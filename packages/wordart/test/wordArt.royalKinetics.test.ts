@@ -371,6 +371,23 @@ describe('operator build sheet', () => {
     ).toBe('CONSENT_VENDOR_SEGMENTATION');
   });
 
+  it('MAP lineage: opaque refs only, valid timecodes, and real footage cannot release without it', () => {
+    const consent = { sourceCleared: true, vendorSegmentation: false };
+    const synthetic = compileOperatorBuildSheet(input());
+    expect(synthetic.lineage).toEqual({ productionRef: null, sourceAssets: [] });
+    expect(synthetic.release.blockers).not.toContain('MAP_LINEAGE_MISSING');
+    const missing = compileOperatorBuildSheet(input({ synthetic: false, consent }));
+    expect(missing.release.blockers).toContain('MAP_LINEAGE_MISSING');
+    const lineage = { productionRef: 'prd_0001', sourceAssets: [{ assetRef: 'ast_0042', sourceRevision: 'rev_3', inMs: 1200, outMs: 4400 }] };
+    const linked = compileOperatorBuildSheet(input({ synthetic: false, consent, lineage }));
+    expect(linked.lineage).toEqual(lineage);
+    expect(linked.release.blockers).not.toContain('MAP_LINEAGE_MISSING');
+    expect(linked.fingerprint).not.toBe(compileOperatorBuildSheet(input({ synthetic: false, consent, lineage: { ...lineage, productionRef: 'prd_0002' } })).fingerprint);
+    for (const bad of ['https://drive.example/file/abc', 'folder/asset.mov', 'person@example.com', ''])
+      expect(code(() => compileOperatorBuildSheet(input({ synthetic: false, consent, lineage: { ...lineage, sourceAssets: [{ ...lineage.sourceAssets[0], assetRef: bad }] } })))).toBe('LINEAGE_REF_NOT_OPAQUE');
+    expect(code(() => compileOperatorBuildSheet(input({ synthetic: false, consent, lineage: { ...lineage, sourceAssets: [{ ...lineage.sourceAssets[0], outMs: 1200 }] } })))).toBe('LINEAGE_TIMECODE_INVALID');
+  });
+
   it('binds the build to the event: same words, preset and anchor; rejected state refuses', () => {
     expect(code(() => compileOperatorBuildSheet(input({ lines: [{ text: 'Totally different copy', size: 'large' }] })))).toBe('INPUT_DOES_NOT_MATCH_EVENT');
     expect(code(() => compileOperatorBuildSheet(input({ event: event({ motionProfile: 'RISE' }), presetId: 'RK-05' })))).toBe('INPUT_DOES_NOT_MATCH_EVENT');

@@ -2,7 +2,7 @@
 //
 // PROPOSED. Compiles one Gate-2-validated `WordArtEvent` + a versioned `BrandStyleProfile` + a
 // Royal Kinetics preset into a deterministic, machine-readable and operator-readable build sheet
-// (rmg-piaar-system `contracts/word-art/renderer-capcut.md`, Amendment B shape `buildsheet-0.2`).
+// (rmg-piaar-system `contracts/word-art/renderer-capcut.md`, Amendment B shape `buildsheet-0.3`, which adds MAP lineage).
 //
 // What this does NOT do: it never opens, writes or automates a CapCut project, never writes
 // CapCut draft files, never uploads anything and never calls a paid service. CapCut has no
@@ -49,7 +49,21 @@ import {
   type StackLine
 } from './wordArt.kinetics.js';
 
-export const BUILD_SHEET_CONTRACT_VERSION = 'buildsheet-0.2.0-proposed';
+export const BUILD_SHEET_CONTRACT_VERSION = 'buildsheet-0.3.0-proposed';
+
+/**
+ * Media Asset Packaging (MAP, rmg-piaar-system `contracts/asset-lifecycle/media-asset-packaging.md`)
+ * lineage. A title event belongs to a multi-source production record; its sources are registered
+ * MAP assets at an immutable source revision, with timecodes relative to that revision. Refs are
+ * opaque record ids only: never a storage link, folder path, address or vendor id, and never
+ * transcript text.
+ */
+export interface MapLineageInput {
+  productionRef: string | null;
+  sourceAssets: { assetRef: string; sourceRevision: string; inMs: number; outMs: number }[];
+}
+
+const OPAQUE_REF = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
 /** Vendor project artifacts that must never appear in domain payloads (render-request lint),
  * extended for CapCut (Amendment A): draft files and editor/project URLs. */
@@ -103,6 +117,8 @@ export interface BuildSheetInput {
   /** Mean footage luminance behind the title, from `VisualAnalysis.backgroundLuma`. */
   footage?: Pick<VisualAnalysis, 'backgroundLuma'> | null;
   source: { episode: string; segment: string };
+  /** MAP production and source-asset lineage; required before a non-synthetic sheet can be released. */
+  lineage?: MapLineageInput | null;
   /** Intensity key read from `event.animationIntensity` (default "motion"). */
   intensityKey?: string;
   fps?: number;
@@ -139,6 +155,7 @@ export interface BuildSheet {
     startMs: number;
     durationMs: number;
   };
+  lineage: MapLineageInput;
   display: { content: string; role: string; specialText: SpecialTextKind; variant: Variant };
   preset: {
     requested: RoyalKineticsPresetId;
@@ -238,6 +255,18 @@ export function compileOperatorBuildSheet(input: BuildSheetInput): BuildSheet {
   if (!input.synthetic) {
     if (!input.consent?.sourceCleared) fail('CONSENT_RECORD_REQUIRED', 'non-synthetic source needs a recorded consent decision');
   }
+  const lineage: MapLineageInput = {
+    productionRef: input.lineage?.productionRef ?? null,
+    sourceAssets: (input.lineage?.sourceAssets ?? []).map((a) => ({ assetRef: a.assetRef, sourceRevision: a.sourceRevision, inMs: a.inMs, outMs: a.outMs }))
+  };
+  for (const ref of [lineage.productionRef, ...lineage.sourceAssets.flatMap((a) => [a.assetRef, a.sourceRevision])]) {
+    if (ref !== null && !OPAQUE_REF.test(ref)) fail('LINEAGE_REF_NOT_OPAQUE', 'MAP lineage takes opaque record ids only (no links, paths or addresses)');
+  }
+  for (const a of lineage.sourceAssets) {
+    if (!Number.isInteger(a.inMs) || !Number.isInteger(a.outMs) || a.inMs < 0 || a.outMs <= a.inMs) {
+      fail('LINEAGE_TIMECODE_INVALID', `source ${a.assetRef} needs whole-millisecond in < out, relative to its source revision`);
+    }
+  }
 
   const depth: Depth = input.depth ?? (presetId === 'RK-06' ? 'behind_subject' : 'front');
   const tracking = input.tracking ?? 'none';
@@ -332,6 +361,7 @@ export function compileOperatorBuildSheet(input: BuildSheetInput): BuildSheet {
   if (!input.gate1 || input.gate1.decision !== 'approved') blockers.push('GATE1_NOT_APPROVED');
   if (fallback) blockers.push('FALLBACK_IN_USE');
   if (provider === 'null') blockers.push('NULL_RENDERER_DESCRIPTOR_ONLY');
+  if (!input.synthetic && (lineage.productionRef === null || lineage.sourceAssets.length === 0)) blockers.push('MAP_LINEAGE_MISSING');
   let footageContrast: number | null = null;
   if (input.footage && typeof input.footage.backgroundLuma === 'number') {
     footageContrast = Math.max(contrastAgainstLuma(fill, input.footage.backgroundLuma), contrastAgainstLuma(stroke, input.footage.backgroundLuma));
@@ -363,6 +393,7 @@ export function compileOperatorBuildSheet(input: BuildSheetInput): BuildSheet {
       startMs: event.startMs,
       durationMs: event.durationMs
     },
+    lineage,
     display: { content: input.lines.map((l) => l.text.trim().toUpperCase()).join(' / '), role: event.rhetoricalRole, specialText: input.specialText.kind, variant: input.variant },
     preset: {
       requested: presetId,
