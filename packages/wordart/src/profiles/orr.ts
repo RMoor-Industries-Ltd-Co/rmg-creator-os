@@ -15,6 +15,17 @@
 //                 pending joint approval), solid-gold fallback, stroke widths, contrast floors,
 //                 motion ceiling, layout metric.
 // A build sheet compiled from this profile is never release-ready while the face is unapproved.
+//
+// MA-SO-002 reconciliation (2026-12-22): ORR PR #126 ratifies the written Brand Identity & Creative
+// Standards v1.0. It keeps the Royal Kinetics palette above unchanged, keeps Montserrat Black 900
+// pending exact-face verification, and ratifies its `royal_kinetics.proposed_build` values (stroke
+// 2–4% of cap height, primary 80–128 px at 1080 width, secondary 45–70%, line height 0.88–1.05,
+// easing cubic-bezier(0.22,1,0.36,1), per-preset timings, 10% landscape title-safe) as initial
+// build targets that still need render QA. This profile predates those targets: its stroke, size,
+// timing and safe-area numbers are PROVISIONAL and some sit outside the ratified ranges (see
+// docs/architecture/01-word-art.md, "Variance from ORR v1.0"). Once #126 merges, the follow-up is a
+// new `orr@3` pinned to that merge commit and manifest, carrying the ratified targets; `orr@2`
+// then becomes superseded. Nothing here may claim the ratified targets until that is done.
 
 import type { BrandStyleProfile } from '../wordArt.brand.js';
 
