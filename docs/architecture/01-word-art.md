@@ -204,13 +204,55 @@ Reference implementation of rmg-piaar-system Contract 29 Amendments A/B, in `pac
 | `profiles/orr.ts` | `./profiles/orr` | `orr@2`, ORR's first governed profile, pinned to ORR `main` `b008ceb` + manifest hash; face *proposed* |
 | `wordArt.capabilities.ts` | `./capabilities` | Renderer capability manifests with separate evidence (doc / synthetic / plugin / desktop); CapCut v0.3, NullRenderer |
 | `wordArt.kinetics.ts` | `./kinetics` | Deterministic six-preset motion compiler (RK-01…RK-06), fit-to-safe stacked layout, frame-by-frame safe-zone check, Drift exit and Assembly clipping clamps |
-| `wordArt.buildSheet.ts` | `./buildSheet` | Operator build-sheet adapter (`buildsheet-0.2`): fingerprinted, idempotent, release blockers, `publish:false`, renderer identity in `delivery` only |
+| `wordArt.buildSheet.ts` | `./buildSheet` | Operator build-sheet adapter (`buildsheet-0.3`): fingerprinted, idempotent, release blockers, MAP lineage, `publish:false`, renderer identity in `delivery` only |
 
 Boundaries kept: AI proposes, this code computes; no CapCut automation or draft-file writing; no
 uploads, network or paid calls; the NullRenderer path and every other brand are unchanged; the
 existing `WordArtBrandProfile` type is untouched. **Known limitation:** the Royal Kinetics curves are a
 versioned constant (`configVersion rk-curves-2026.12.20-c2`) until the planned `word_art_config` table
 exists — the same interim stance as the Sprint 2 fixtures; they are not in route or renderer code.
+
+### MAP lineage (MA-SO-002)
+
+Build sheets follow the Media Asset Packaging companion standard (rmg-piaar-system
+`contracts/asset-lifecycle/media-asset-packaging.md`, PR #116). A title event belongs to a
+multi-source **production record** (`New Creations/<production_id>/`), not to a source package, so
+the sheet's `lineage` names `productionRef` and each `sourceAssets[]` entry by opaque record id,
+immutable `sourceRevision` and `inMs`/`outMs` relative to that revision. Links, folder paths,
+addresses, vendor ids and transcript text are refused (`LINEAGE_REF_NOT_OPAQUE`). A non-synthetic
+sheet without lineage carries the `MAP_LINEAGE_MISSING` release blocker. The sheet itself is a
+derivative of the production record: real sheets live in the governed asset store beside the
+editable project, and only synthetic fixtures belong in source control. Transcripts stay private
+MAP sidecars; the event phrase is reviewed creative text, and accessibility captions remain an
+independent reviewed track (`accessibilityCaptions.track: independent`). Word art is the optional,
+brand-controlled layer MAP describes; MAP completion grants no render, export or publish step.
+
+### Variance from ORR v1.0 (ORR PR #126) — follow-up, not a merge blocker
+
+ORR #126 ratifies `royal_kinetics.proposed_build` as **initial build targets, render QA required**,
+keeps the Royal Kinetics palette unchanged and keeps Montserrat Black 900 pending exact-face
+verification. `orr@2` and the curve constants above predate it. Differences to close in `orr@3`
+(pinned to the #126 merge commit) and the next curves version:
+
+| Item | Current PROVISIONAL value | ORR v1.0 ratified initial target |
+|---|---|---|
+| Primary size | 0.15 × short side (162 px on 1080), then fit-to-safe | 80–128 px at 1080-wide reference |
+| Secondary size | 0.45 × primary | 0.45–0.70 × primary |
+| Stroke | 0.045 × size ≈ 6.4 % of cap height, clamped 4–14 px | 2–4 % of actual cap height, tested at output size |
+| Line pitch | cap height 0.70 + gap 0.16 × primary ≈ 0.86 | line height 0.88–1.05 |
+| Easing | named `ease_out` / `linear` | cubic-bezier(0.22, 1, 0.36, 1); equivalent ease-out after review |
+| Rise / Descent | 600–1100 ms in, 60–180 px travel, 450 ms out | 0.65 s in, ±12 % Y, 1.5–2.5 s hold, 0.4 s out |
+| Drift | 10–45 px/s, centred, 450 ms out | X −18 % → +12 %, 0.4 s in, 2.4–3.5 s travel, 0.6 s fade |
+| Assembly | 700–1400 ms, 40–120 ms stagger, 120–420 px scatter | 0.9–1.2 s, 0.12 s stagger, ±10 % travel, 1.6 s hold, 0.45 s out |
+| Float | 4–18 px amplitude, ≤1.2 % scale | ±1.5 % vertical, ≤2 % scale, 0.5 s in/out, 2–3 s float |
+| Immersion | 500–700 ms in, 450 ms out | 0.5 s in, 2–4 s hold/track, 0.5 s out |
+| Landscape safe area | top 7 %, bottom 10 %, sides 6 % | 10 % title-safe (5 % action) |
+| Vertical safe area | top 10 %, bottom 22 %, sides 6 % | x 108–900, y 250–1500 on 1080×1920 |
+
+None of this changes what the package allows today: every ORR sheet still carries
+`BRAND_PROFILE_NOT_APPROVED`, `FONT_FILE_UNVERIFIED` and `CAPABILITY_NOT_DESKTOP_VERIFIED`, so no
+sheet is release-ready until the targets are adopted, the face is verified and the CapCut desktop
+session passes.
 
 ### Lifecycle mapping (C3 — no new workflow)
 
