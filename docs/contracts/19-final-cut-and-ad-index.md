@@ -6,6 +6,12 @@
 - **Owner:** Rahm Moore
 - **Depends on:** `production-wizard` (13), `b-roll-video` (18), `a-roll-video` (16)
 
+> **Mirror note (2026-12-20):** rmg-piaar-system is canonical. Its draft PRs add **Part 4 —
+> Amendment A** (MA-RK-001: Word Art / Royal Kinetics in the CapCut loop, PR #111) and **Part 5 —
+> Amendment B** (ORR-BRAND-IMPL-001: operator handoff package `wordart/build_sheets/*`, job-lifecycle
+> mapping, creative handoff record with `publish:false`, draft-only Postiz handoff). This mirror is not
+> updated with their text until they merge, to avoid a second authoritative copy.
+
 ---
 
 ## Part 1 — Final Cut (CapCut Loop)

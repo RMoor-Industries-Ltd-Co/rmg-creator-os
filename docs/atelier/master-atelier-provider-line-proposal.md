@@ -32,8 +32,18 @@ legacy state and should be removed or migrated deliberately in a later implement
 | Licensed production assets + commodity generation | Artlist | Proposed source for licensed music/SFX/stock footage/templates and non-identity-critical AI image/video generation | PROPOSED — NOT YET ENABLED |
 | Brand graphics / lightweight motion | Canva | Brand-forward graphics, title cards, simple motion assets and design handoff | KEEP — SUPPORTING |
 | Media system of record | Google Drive | Durable source of truth for production assets, approved outputs and imported media | KEEP — SYSTEM OF RECORD |
-| Fast external finishing | CapCut | Optional operator finishing path while native finishing remains incomplete | KEEP — EXTERNAL FALLBACK |
+| Fast external finishing | CapCut | Optional operator finishing path while native finishing remains incomplete | KEEP — EXTERNAL FALLBACK *(for Word Art / Royal Kinetics: primary operator renderer — see note below)* |
 | Social publishing | Postiz / existing publishing layer | Platform post creation and publishing after approval | KEEP |
+
+### Note — CapCut for Word Art / Royal Kinetics (2026-12-20, PROPOSED alignment)
+
+For the Word Art domain only, the Founder's MA-RK-001 stack decision (rmg-piaar-system Contract 29
+Amendment A, draft PR #111) makes CapCut the **primary production environment**, built by an operator
+or an official plugin session from deterministic build sheets; Photoshop prepares transparent assets
+where native type falls short; After Effects only on a documented gap; Resolve/Fusion deferred.
+ORR-BRAND-IMPL-001 (Amendment B) adds ORR as the first governed brand profile on that path. The row
+above keeps its general finishing role for everything else. No provider is replaced for other brands,
+and no subscription or paid service is implied.
 
 ## Artlist boundary
 
