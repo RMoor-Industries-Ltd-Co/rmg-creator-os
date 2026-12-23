@@ -36,6 +36,7 @@ import {
   ROYAL_KINETICS_PRESETS,
   RoyalKineticsError,
   canvasFor,
+  narrowForAnchor,
   compileRoyalKinetics,
   findSafeZoneViolations,
   layoutStack,
@@ -299,7 +300,8 @@ export function compileOperatorBuildSheet(input: BuildSheetInput): BuildSheet {
   }
 
   // --- layout and motion ------------------------------------------------------------
-  const canvas = canvasFor(input.aspectRatio, input.fps ?? 30);
+  // Half anchors narrow the safe area to that half, so fit, travel and frame checks all hold there.
+  const { canvas, anchor: layoutAnchor } = narrowForAnchor(canvasFor(input.aspectRatio, input.fps ?? 30, profile.safeZones?.[input.aspectRatio]), input.anchor);
   const pair = profile.reciprocalPairs[input.variant === 'A' ? 0 : 1] ?? fail('VARIANT_UNAVAILABLE', `${profile.ref} has no reciprocal pair for variant ${input.variant}`);
   const fill = resolveColor(profile, pair[0]);
   const stroke = resolveColor(profile, pair[1]);
@@ -311,7 +313,10 @@ export function compileOperatorBuildSheet(input: BuildSheetInput): BuildSheet {
   const intensity = event.animationIntensity[intensityKey];
   if (typeof intensity !== 'number') fail('MISSING_INTENSITY', `event has no animationIntensity.${intensityKey}`);
 
-  const layout = layoutStack(input.lines, profile, canvas, input.anchor, assemblyLevel, PRESET_FIT_FRACTION[presetId]);
+  const halfAnchor = input.anchor === 'left-half' || input.anchor === 'right-half';
+  // In a half, the title must stay clear of the other half on every visible frame, fades included,
+  // so it is fitted with room for the entry scale (Descent grows up to 10%).
+  const layout = layoutStack(input.lines, profile, canvas, layoutAnchor, assemblyLevel, PRESET_FIT_FRACTION[presetId] * (halfAnchor ? 0.9 : 1));
   const effectivePreset: RoyalKineticsPresetId = applied === presetId ? presetId : 'RK-06';
   const motion =
     applied === null
@@ -326,7 +331,7 @@ export function compileOperatorBuildSheet(input: BuildSheetInput): BuildSheet {
           depth: applied === presetId ? depth : 'front'
         });
   if (motion) {
-    const violations = findSafeZoneViolations(motion, layout, canvas, event.durationMs);
+    const violations = findSafeZoneViolations(motion, layout, canvas, event.durationMs, halfAnchor);
     if (violations.length) {
       const v = violations[0];
       fail('SAFE_ZONE_VIOLATION', `${v.layerId} leaves the safe area (${v.edge}) at ${v.tMs}ms`);

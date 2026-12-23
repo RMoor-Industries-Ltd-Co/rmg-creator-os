@@ -12,11 +12,11 @@
 import type { BrandStyleProfile, RoyalKineticsPresetId } from './wordArt.brand.js';
 
 export const ROYAL_KINETICS_STANDARD_VERSION = 'rk-1.1.0-proposed';
-export const ROYAL_KINETICS_CONFIG_VERSION = 'rk-curves-2026.12.20-c2';
+export const ROYAL_KINETICS_CONFIG_VERSION = 'rk-curves-2026.12.23-c3';
 
 export type Easing = 'linear' | 'ease_in' | 'ease_out' | 'ease_in_out';
 export type AspectRatio = '9:16' | '16:9';
-export type AnchorName = 'center' | 'upper-third' | 'lower-third';
+export type AnchorName = 'center' | 'upper-third' | 'lower-third' | 'left-half' | 'right-half';
 export type AssemblyLevel = 'word' | 'character';
 export type Depth = 'front' | 'behind_subject';
 
@@ -81,26 +81,36 @@ export const CURVES = {
 
 // --- canvas, safe zones and layout --------------------------------------------------------
 
+export interface SafeZone {
+  top: number;
+  bottom: number;
+  left: number;
+  right: number;
+}
+
 export interface Canvas {
   aspectRatio: AspectRatio;
   width: number;
   height: number;
   fps: number;
+  /** A brand profile's own safe margins for this aspect, when it sets them; else SAFE_ZONES. */
+  safeZone?: SafeZone;
 }
 
-export function canvasFor(aspectRatio: AspectRatio, fps = 30): Canvas {
-  return aspectRatio === '9:16' ? { aspectRatio, width: 1080, height: 1920, fps } : { aspectRatio, width: 1920, height: 1080, fps };
+export function canvasFor(aspectRatio: AspectRatio, fps = 30, safeZone?: SafeZone): Canvas {
+  const base = aspectRatio === '9:16' ? { aspectRatio, width: 1080, height: 1920, fps } : { aspectRatio, width: 1920, height: 1080, fps };
+  return safeZone ? { ...base, safeZone: { ...safeZone } } : base;
 }
 
 /** PROVISIONAL safe margins as fractions of the frame. Portrait keeps the bottom clear of platform
  * UI (captions, buttons); landscape uses a uniform title-safe margin. */
-export const SAFE_ZONES: Record<AspectRatio, { top: number; bottom: number; left: number; right: number }> = {
+export const SAFE_ZONES: Record<AspectRatio, SafeZone> = {
   '9:16': { top: 0.1, bottom: 0.22, left: 0.06, right: 0.06 },
   '16:9': { top: 0.07, bottom: 0.1, left: 0.06, right: 0.06 }
 };
 
 export function safeRect(canvas: Canvas) {
-  const z = SAFE_ZONES[canvas.aspectRatio];
+  const z = canvas.safeZone ?? SAFE_ZONES[canvas.aspectRatio];
   return {
     left: canvas.width * z.left,
     right: canvas.width * (1 - z.right),
@@ -109,11 +119,28 @@ export function safeRect(canvas: Canvas) {
   };
 }
 
-const ANCHORS: Record<AnchorName, { x: number; y: number }> = {
-  center: { x: 0.5, y: 0.46 },
-  'upper-third': { x: 0.5, y: 0.3 },
-  'lower-third': { x: 0.5, y: 0.64 }
+/** x and span are fractions of the safe rectangle's width (so asymmetric safe margins keep titles
+ * inside them); y is a fraction of the frame height. The half anchors keep a title in one half of
+ * the safe width, e.g. to leave the other half clear for end-screen elements. */
+const ANCHORS: Record<AnchorName, { x: number; y: number; span: number }> = {
+  center: { x: 0.5, y: 0.46, span: 1 },
+  'upper-third': { x: 0.5, y: 0.3, span: 1 },
+  'lower-third': { x: 0.5, y: 0.64, span: 1 },
+  'left-half': { x: 0.25, y: 0.46, span: 0.5 },
+  'right-half': { x: 0.75, y: 0.46, span: 0.5 }
 };
+
+/** For the half anchors, the title's whole safe area becomes that half of the safe rectangle, so
+ * every later check (fit, Drift travel, frame-by-frame safe zone) keeps it there. Other anchors are
+ * returned unchanged. */
+export function narrowForAnchor(canvas: Canvas, anchor: AnchorName): { canvas: Canvas; anchor: AnchorName } {
+  if (anchor !== 'left-half' && anchor !== 'right-half') return { canvas, anchor };
+  const z = canvas.safeZone ?? SAFE_ZONES[canvas.aspectRatio];
+  const safe = safeRect(canvas);
+  const midFrac = (safe.left + safe.right) / 2 / canvas.width;
+  const safeZone = anchor === 'left-half' ? { ...z, right: 1 - midFrac } : { ...z, left: midFrac };
+  return { canvas: { ...canvas, safeZone }, anchor: 'center' };
+}
 
 export interface StackLine {
   text: string;
@@ -186,10 +213,12 @@ export function layoutStack(
   // the safe width. Deterministic; the factor is reported on every layer. Royal Drift needs room to
   // travel, so it is fitted separately by its own exit rule.
   const safe = safeRect(canvas);
+  const a = ANCHORS[anchor];
+  if (!a) throw new RoyalKineticsError('UNKNOWN_ANCHOR', `"${anchor}" is not a layout anchor`);
   let fitScale = 1;
   let measured = measure(1);
   const widest = Math.max(...measured.map((m) => m.widthPx));
-  const safeWidth = (safe.right - safe.left) * fitFraction;
+  const safeWidth = (safe.right - safe.left) * a.span * fitFraction;
   if (widest > safeWidth) {
     // Start from the proportional estimate, then step down: size and stroke rounding are not linear.
     fitScale = Math.floor((safeWidth / widest) * 1000) / 1000;
@@ -208,9 +237,8 @@ export function layoutStack(
   if (totalH > safe.bottom - safe.top) {
     throw new RoyalKineticsError('LAYOUT_TOO_TALL', `${measured.length} stacked lines (${Math.round(totalH)}px) exceed the safe height`);
   }
-  const a = ANCHORS[anchor];
   let cursor = canvas.height * a.y - totalH / 2;
-  const cx = canvas.width * a.x;
+  const cx = safe.left + (safe.right - safe.left) * a.x;
 
   const layers: LayoutLayer[] = [];
   measured.forEach((m, line) => {
@@ -458,8 +486,10 @@ export function compileRoyalKinetics(input: KineticsInput): KineticsResult {
       const amp = lerp(c.ampPx[0], c.ampPx[1], i) * pxScale;
       const period = lerp(c.periodMs[0], c.periodMs[1], i);
       const sAmp = lerp(c.scaleAmp[0], c.scaleAmp[1], i);
-      compiled = layers.map((l, idx) => {
-        const phase = idx % 2 === 0 ? 1 : -1; // neighbouring lines counter-float, still bounded
+      // The stack floats as one unit around its anchor (ORR v1.0 §10: "±1.5% vertical drift around
+      // anchor"). Counter-floating lines closed the gap between neighbours until they touched.
+      compiled = layers.map((l) => {
+        const phase = 1;
         const frames: Keyframe[] = [kf(0, l.x, l.y, 1, 0, 0, 'ease_out')];
         const quarter = period / 4;
         let q = 1;
@@ -533,11 +563,13 @@ export function findSafeZoneViolations(
   result: KineticsResult,
   layout: LayoutLayer[],
   canvas: Canvas,
-  durationMs: number
+  durationMs: number,
+  /** Hold every visible frame (fades included) to the safe rectangle, as Drift always is. */
+  strictAll = false
 ): SafeZoneViolation[] {
   const safe = safeRect(canvas);
   const frame = { left: 0, right: canvas.width, top: 0, bottom: canvas.height };
-  const strict = result.presetId === 'RK-03';
+  const strict = strictAll || result.presetId === 'RK-03';
   const byId = new Map(layout.map((l) => [l.id, l]));
   const step = 1000 / canvas.fps;
   const out: SafeZoneViolation[] = [];

@@ -84,6 +84,16 @@ export const BrandStyleProfileSchema = z
     /** Minimum estimated contrast of the stroke against the footage behind it. PROVISIONAL. */
     minFootageContrast: z.number().min(1).max(21),
     motionIntensityCeiling: z.number().min(0).max(1),
+    /** Optional per-aspect safe margins (fractions of the frame) from the brand's own standard;
+     * aspects left out use the shared defaults. */
+    safeZones: z
+      .object({
+        '9:16': z.object({ top: z.number().min(0).max(0.45), bottom: z.number().min(0).max(0.45), left: z.number().min(0).max(0.45), right: z.number().min(0).max(0.45) }).strict(),
+        '16:9': z.object({ top: z.number().min(0).max(0.45), bottom: z.number().min(0).max(0.45), left: z.number().min(0).max(0.45), right: z.number().min(0).max(0.45) }).strict()
+      })
+      .partial()
+      .strict()
+      .optional(),
     royalKinetics: z
       .object({
         /** Feature gate. Defaults closed; a caller must also pass an explicit runtime flag. */

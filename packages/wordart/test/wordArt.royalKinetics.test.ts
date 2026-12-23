@@ -23,7 +23,7 @@ import {
   RoyalKineticsError
 } from '../src/wordArt.kinetics.js';
 import { compileOperatorBuildSheet, type BuildSheetInput } from '../src/wordArt.buildSheet.js';
-import { ORR_BRAND_STYLE_PROFILE_V2 } from '../src/profiles/orr.js';
+import { ORR_BRAND_STYLE_PROFILE_V2, ORR_BRAND_STYLE_PROFILE_V3, ORR_V1_SOURCE_COMMIT } from '../src/profiles/orr.js';
 
 const ORR = ORR_BRAND_STYLE_PROFILE_V2;
 const OPEN = { royalKinetics: { orr: true } };
@@ -436,5 +436,106 @@ describe('operator build sheet', () => {
     expect(s.layers[0]).toMatchObject({ fill: '#111111', stroke: '#FAFAFA', font: { family: 'Inter', weight: 800 } });
     expect(JSON.stringify(s)).not.toMatch(/051913|E8BC5E|Montserrat/);
     expect(s.release.blockers).not.toContain('FONT_FILE_UNVERIFIED');
+  });
+});
+
+describe('orr@3 — ratified v1.0 safe areas, in-phase Float, half anchors (MA-SO-003 Batch 001 findings)', () => {
+  const V3 = ORR_BRAND_STYLE_PROFILE_V3;
+  const v3Input = (o: Partial<BuildSheetInput> = {}): BuildSheetInput => {
+    const presetId = o.presetId ?? 'RK-01';
+    const anchor = o.anchor ?? 'center';
+    return input({ profile: V3, presetId, event: event({ motionProfile: presetId, brandProfile: 'orr@3', composition: { anchor } }), ...o, anchor });
+  };
+
+  it('validates and is pinned to ORR main 7e6158d (v1.0) with the v1.0 safe areas', () => {
+    expect(validateBrandStyleProfile(V3).valid).toBe(true);
+    expect(V3.ref).toBe('orr@3');
+    expect(V3.source.commit).toBe(ORR_V1_SOURCE_COMMIT);
+    expect(V3.source.commit).toBe('7e6158d5a3fe4aaf5f51bb40c5f26f4bc00deabc');
+    const v = safeRect(canvasFor('9:16', 30, V3.safeZones?.['9:16']));
+    expect([Math.round(v.left), Math.round(v.right), Math.round(v.top), Math.round(v.bottom)]).toEqual([108, 900, 250, 1500]);
+    const h = safeRect(canvasFor('16:9', 30, V3.safeZones?.['16:9']));
+    expect([Math.round(h.left), Math.round(h.right), Math.round(h.top), Math.round(h.bottom)]).toEqual([192, 1728, 108, 972]);
+    // orr@2 and other brands keep the shared defaults.
+    expect(ORR.safeZones).toBeUndefined();
+    expect(Math.round(safeRect(canvasFor('9:16')).right)).toBe(1015);
+  });
+
+  it('vertical titles stay inside x 108–900, y 250–1500 on every fully visible frame, for every preset', () => {
+    const wide = [
+      { text: 'Welcome to', size: 'small' as const },
+      { text: 'Barbados', size: 'large' as const }
+    ];
+    for (const presetId of ['RK-01', 'RK-02', 'RK-03', 'RK-04', 'RK-05'] as const) {
+      const sheet = compileOperatorBuildSheet(v3Input({ presetId, lines: wide, event: event({ motionProfile: presetId, brandProfile: 'orr@3', phrase: 'Welcome to Barbados' }) }));
+      expect(Math.round(sheet.layout.safeRect.right)).toBe(900);
+      for (const l of sheet.layers) {
+        for (let t = 0; t <= 3200; t += 1000 / 30) {
+          const k = sampleKeyframes(l.keyframes, t);
+          if (k.opacity < 0.99) continue;
+          // The compiler's own frame check refuses violations; this re-checks each layer's box against the v1.0 numbers.
+          const w = l.text.length * (V3.display.avgCapAdvanceEm + l.trackingEm) * l.font.sizePx * 1.1 + 2 * l.strokeWidthPx;
+          expect(k.x + (w * k.scale) / 2).toBeLessThanOrEqual(901);
+          expect(k.x - (w * k.scale) / 2).toBeGreaterThanOrEqual(107);
+        }
+      }
+    }
+  });
+
+  it('Royal Float moves the stack as one unit, so the space between lines never shrinks', () => {
+    const lines = [
+      { text: 'Love.', size: 'small' as const },
+      { text: 'Luxury.', size: 'large' as const },
+      { text: 'Life.', size: 'small' as const }
+    ];
+    const sheet = compileOperatorBuildSheet(
+      v3Input({ presetId: 'RK-05', aspectRatio: '16:9', lines, specialText: { kind: 'emphasis', userEnabled: true }, event: event({ motionProfile: 'RK-05', brandProfile: 'orr@3', phrase: 'Love. Luxury. Life.' }) })
+    );
+    const [a, b, c] = sheet.layers;
+    const gap0 = b.keyframes[0].y - a.keyframes[0].y;
+    for (let t = 0; t <= 3200; t += 50) {
+      const ka = sampleKeyframes(a.keyframes, t), kb = sampleKeyframes(b.keyframes, t), kc = sampleKeyframes(c.keyframes, t);
+      expect(Math.abs(kb.y - ka.y - gap0)).toBeLessThan(0.01);
+      expect(Math.abs(kc.y - kb.y - (c.keyframes[0].y - b.keyframes[0].y))).toBeLessThan(0.01);
+    }
+    // Static spacing stays within the v1.0 line-height range (baseline to baseline over the larger size).
+    const boxes = layoutStack(lines, V3, canvasFor('16:9', 30, V3.safeZones?.['16:9']), 'center');
+    for (let i = 0; i + 1 < boxes.length; i++) {
+      // Mixed sizes: the outlined glyph boxes never meet (v1.0: "tight but nonoverlapping").
+      const top = boxes[i], bottom = boxes[i + 1];
+      expect(bottom.y - bottom.heightPx / 2 - (top.y + top.heightPx / 2)).toBeGreaterThan(0);
+    }
+    const same = layoutStack([{ text: 'Have', size: 'large' }, { text: 'Peace', size: 'large' }], V3, canvasFor('16:9', 30, V3.safeZones?.['16:9']), 'center');
+    const samePitch = (same[1].y - same[0].y) / same[0].sizePx;
+    expect(samePitch).toBeGreaterThanOrEqual(0.88);
+    expect(samePitch).toBeLessThanOrEqual(1.05);
+  });
+
+  it('left-half and right-half anchors keep the title in one half of the safe width', () => {
+    const lines = [
+      { text: 'Have', size: 'small' as const },
+      { text: 'Peace.', size: 'large' as const }
+    ];
+    const canvas = canvasFor('16:9', 30, V3.safeZones?.['16:9']);
+    const safe = safeRect(canvas);
+    const mid = (safe.left + safe.right) / 2;
+    for (const presetId of ['RK-01', 'RK-02', 'RK-05'] as const) {
+      const left = compileOperatorBuildSheet(
+        v3Input({ presetId, anchor: 'left-half', aspectRatio: '16:9', lines, specialText: { kind: 'emphasis', userEnabled: true }, event: event({ motionProfile: presetId, brandProfile: 'orr@3', phrase: 'Have Peace.', composition: { anchor: 'left-half' } }) })
+      );
+      expect(left.layout.safeRect.right).toBeCloseTo(mid, 3);
+      for (const l of left.layers) {
+        const box = { widthPx: l.text.length * (V3.display.avgCapAdvanceEm + 0.02) * l.font.sizePx * 1.1 + 2 * l.strokeWidthPx };
+        for (let t = 0; t <= 3200; t += 1000 / 30) {
+          const k = sampleKeyframes(l.keyframes, t);
+          if (k.opacity <= 0.01) continue;
+          expect(k.x + (box.widthPx * k.scale) / 2).toBeLessThanOrEqual(mid + 1);
+          expect(k.x - (box.widthPx * k.scale) / 2).toBeGreaterThanOrEqual(safe.left - 1);
+        }
+      }
+    }
+    const right = layoutStack(lines, V3, canvas, 'right-half');
+    for (const b of right) expect(b.x - b.widthPx / 2).toBeGreaterThanOrEqual(mid - 1);
+    expect(code(() => layoutStack(lines, V3, canvas, 'nowhere' as never))).toBe('UNKNOWN_ANCHOR');
   });
 });
