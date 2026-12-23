@@ -455,12 +455,14 @@ export function compileRoyalKinetics(input: KineticsInput): KineticsResult {
       compiled = layers.map((l, idx) => {
         const v = scatterVector(idx);
         const t0 = stagger * idx;
-        // Scattered units fade in, so they must never be clipped by the canvas edge: limit the
-        // scatter distance per unit and record the clamp (deterministic, never left to the renderer).
+        // Scattered units become fully opaque shortly before they settle, so the whole path must stay
+        // inside the safe rectangle (which also keeps it off the canvas edge): limit the scatter
+        // distance per unit and record the clamp (deterministic, never left to the renderer).
         const { hw, hh } = rotatedHalfExtents(l.widthPx * 0.9, l.heightPx * 0.9, rot); // rotated start box
-        const limit = (pos: number, half: number, size: number, d: number) =>
-          d > 0 ? (size - pos - half) / d : d < 0 ? (pos - half) / -d : Infinity;
-        const maxScatter = Math.max(0, Math.min(limit(l.x, hw, canvas.width, v.dx), limit(l.y, hh, canvas.height, v.dy)));
+        const sr = safeRect(canvas);
+        const limit = (pos: number, half: number, lo: number, hi: number, d: number) =>
+          d > 0 ? (hi - pos - half) / d : d < 0 ? (pos - half - lo) / -d : Infinity;
+        const maxScatter = Math.max(0, Math.min(limit(l.x, hw, sr.left, sr.right, v.dx), limit(l.y, hh, sr.top, sr.bottom, v.dy)));
         let scatterUnit = scatter;
         if (maxScatter < scatter) {
           scatterUnit = maxScatter;

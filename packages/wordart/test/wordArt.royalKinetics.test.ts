@@ -511,6 +511,21 @@ describe('orr@3 — ratified v1.0 safe areas, in-phase Float, half anchors (MA-S
     expect(samePitch).toBeLessThanOrEqual(1.05);
   });
 
+  it('Royal Assembly keeps a scattered wide line inside the vertical safe area while it settles', () => {
+    const lines = [
+      { text: 'Longer Small Line', size: 'small' as const },
+      { text: 'Biggest Word', size: 'large' as const }
+    ];
+    const sheet = compileOperatorBuildSheet(
+      v3Input({ presetId: 'RK-04', lines, specialText: { kind: 'emphasis', userEnabled: true }, provider: 'null', executionKind: 'headless', manifest: NULL_CAPABILITY_MANIFEST, event: event({ motionProfile: 'RK-04', brandProfile: 'orr@3', phrase: 'Longer Small Line Biggest Word' }) })
+    );
+    expect(sheet.preset.applied).toBe('RK-04');
+    expect(sheet.layers.length).toBeGreaterThan(0);
+    expect(Math.round(sheet.layout.safeRect.left)).toBe(108);
+    // The scatter was shortened to stay inside the safe area, and the clamp is on record.
+    expect(sheet.provenance.clamps.some((c) => c.field === 'scatterPx')).toBe(true);
+  });
+
   it('left-half and right-half anchors keep the title in one half of the safe width', () => {
     const lines = [
       { text: 'Have', size: 'small' as const },
