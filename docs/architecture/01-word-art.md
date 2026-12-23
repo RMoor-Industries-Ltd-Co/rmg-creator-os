@@ -246,8 +246,16 @@ verification. `orr@2` and the curve constants above predate it. Differences to c
 | Assembly | 700–1400 ms, 40–120 ms stagger, 120–420 px scatter | 0.9–1.2 s, 0.12 s stagger, ±10 % travel, 1.6 s hold, 0.45 s out |
 | Float | 4–18 px amplitude, ≤1.2 % scale | ±1.5 % vertical, ≤2 % scale, 0.5 s in/out, 2–3 s float |
 | Immersion | 500–700 ms in, 450 ms out | 0.5 s in, 2–4 s hold/track, 0.5 s out |
-| Landscape safe area | top 7 %, bottom 10 %, sides 6 % | 10 % title-safe (5 % action) |
-| Vertical safe area | top 10 %, bottom 22 %, sides 6 % | x 108–900, y 250–1500 on 1080×1920 |
+| Landscape safe area | top 7 %, bottom 10 %, sides 6 % (shared default; `orr@2`) | 10 % title-safe (5 % action) — **adopted in `orr@3`** |
+| Vertical safe area | top 10 %, bottom 22 %, sides 6 % (shared default; `orr@2`) | x 108–900, y 250–1500 on 1080×1920 — **adopted in `orr@3`** |
+
+**`orr@3` (2026-12-23, first stage).** Pinned to ORR `7e6158d` (manifest `65cd9037…`). Adopts the v1.0
+safe areas through the profile's optional `safeZones`; anchors are placed relative to the safe
+rectangle so the asymmetric vertical margins hold. Royal Float now moves the whole stack as one unit
+(v1.0: "±1.5% vertical drift around anchor"), so neighbouring lines keep their spacing. `left-half`
+and `right-half` anchors narrow the safe area to one half on every visible frame, for titles that
+must leave the other half clear (for example end-screen room); choosing one is a creative decision.
+The other rows above are still to adopt.
 
 None of this changes what the package allows today: every ORR sheet still carries
 `BRAND_PROFILE_NOT_APPROVED`, `FONT_FILE_UNVERIFIED` and `CAPABILITY_NOT_DESKTOP_VERIFIED`, so no
